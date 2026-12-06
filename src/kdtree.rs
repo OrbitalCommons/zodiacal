@@ -108,6 +108,9 @@ impl<const DIM: usize> KdTree<DIM> {
         let mut best_dim = 0;
         let mut best_spread = f64::NEG_INFINITY;
 
+        // This is an axis-wise reduction across points, not an iteration over
+        // one point; indexing keeps the dimension selection explicit.
+        #[allow(clippy::needless_range_loop)]
         for d in 0..DIM {
             let mut lo = f64::INFINITY;
             let mut hi = f64::NEG_INFINITY;
@@ -281,8 +284,8 @@ impl<const DIM: usize> KdTree<DIM> {
         match self.nodes[node_idx] {
             Node::Leaf { start, end } => {
                 let mut count = 0;
-                for i in start..end {
-                    if squared_distance(query, &self.points[i]) <= radius_sq {
+                for point in &self.points[start..end] {
+                    if squared_distance(query, point) <= radius_sq {
                         count += 1;
                     }
                 }
