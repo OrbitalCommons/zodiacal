@@ -1,3 +1,6 @@
+#[cfg(feature = "fits")]
+mod fits_output;
+
 use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{Duration, Instant};
@@ -26,6 +29,11 @@ enum Commands {
     Solve {
         /// Path to the image file (PNG, JPEG, etc.)
         image: PathBuf,
+
+        /// Copy input FITS and replace the solved HDU WCS (requires fits feature).
+        /// Refuses an existing output; image bytes and other HDUs are preserved.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
 
         /// Path to index file(s). Can be repeated.
         #[arg(short, long, required = true)]
@@ -253,10 +261,10 @@ enum Commands {
 }
 
 #[cfg(feature = "fits")]
-fn load_fits(path: &Path) -> Array2<f32> {
+fn load_fits_with_hdu(path: &Path) -> (Array2<f32>, usize) {
     use fitsio_pure::compat::fitsfile::FitsFile;
     use fitsio_pure::compat::hdu::HduInfo;
-    use fitsio_pure::compat::images::ReadImage;
+    use fitsio_pure::compat::images::ReadPixels;
 
     let fitsfile = FitsFile::open(path).unwrap_or_else(|e| {
         eprintln!("Failed to open FITS file {}: {e}", path.display());
@@ -271,12 +279,12 @@ fn load_fits(path: &Path) -> Array2<f32> {
             && let Ok(HduInfo::ImageInfo { ref shape, .. }) = hdu.info(&fitsfile)
             && shape.len() >= 2
         {
-            found = Some((hdu, shape.clone()));
+            found = Some((hdu, shape.clone(), i));
             break;
         }
     }
 
-    let (hdu, shape) = found.unwrap_or_else(|| {
+    let (hdu, shape, hdu_index) = found.unwrap_or_else(|| {
         eprintln!("No image HDU with data found in FITS file");
         process::exit(1);
     });
@@ -313,7 +321,12 @@ fn load_fits(path: &Path) -> Array2<f32> {
         eprintln!("Failed to reshape FITS data: {e}");
         process::exit(1);
     });
-    arr.slice(ndarray::s![..;-1, ..]).to_owned()
+    (arr.slice(ndarray::s![..;-1, ..]).to_owned(), hdu_index)
+}
+
+#[cfg(feature = "fits")]
+fn load_fits(path: &Path) -> Array2<f32> {
+    load_fits_with_hdu(path).0
 }
 
 fn load_png(path: &Path) -> Array2<f32> {
@@ -381,6 +394,7 @@ fn print_solve_stats(stats: &SolveStats) {
 #[allow(clippy::too_many_arguments)]
 fn cmd_solve(
     image_path: &Path,
+    output_path: Option<&Path>,
     index_paths: &[PathBuf],
     max_sources: usize,
     threshold_sigma: f64,
@@ -390,6 +404,21 @@ fn cmd_solve(
     min_matches: usize,
     log_odds_accept: f64,
 ) {
+    let is_fits = image_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "fits" | "fit" | "fts"));
+    if output_path.is_some() && (!cfg!(feature = "fits") || !is_fits) {
+        eprintln!("--output requires a FITS input and the fits feature");
+        process::exit(2);
+    }
+    #[cfg(feature = "fits")]
+    let (array, solved_hdu) = if is_fits {
+        load_fits_with_hdu(image_path)
+    } else {
+        (load_image(image_path), 0)
+    };
+    #[cfg(not(feature = "fits"))]
     let array = load_image(image_path);
     let (h, w) = array.dim();
     eprintln!("Loaded image: {w} x {h} pixels");
@@ -432,6 +461,15 @@ fn cmd_solve(
     print_solve_stats(&stats);
     match report.outcome {
         SolveOutcome::Solved(solution) => {
+            #[cfg(feature = "fits")]
+            if let Some(output) = output_path {
+                fits_output::write(image_path, output, solved_hdu, &solution.wcs).unwrap_or_else(
+                    |e| {
+                        eprintln!("Failed to write solved FITS: {e}");
+                        process::exit(1);
+                    },
+                );
+            }
             let (ra, dec) = solution.wcs.field_center();
             let scale_arcsec = solution.wcs.pixel_scale() * 3600.0;
             let rotation = f64::atan2(solution.wcs.cd[1][0], solution.wcs.cd[0][0]).to_degrees();
@@ -1315,6 +1353,7 @@ fn main() {
     match &cli.command {
         Commands::Solve {
             image,
+            output,
             index,
             max_sources,
             threshold_sigma,
@@ -1328,6 +1367,7 @@ fn main() {
             let dur = timeout.map(Duration::from_secs_f64);
             cmd_solve(
                 image,
+                output.as_deref(),
                 index,
                 *max_sources,
                 *threshold_sigma,

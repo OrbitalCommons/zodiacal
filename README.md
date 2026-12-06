@@ -254,6 +254,19 @@ match report.outcome {
 }
 ```
 
+### FITS WCS headers
+
+With the `fits` feature, `TanWcs` and `SipWcs` support `from_header`,
+`to_header_cards`, `to_wcs_keys`, and `TryFrom<&fitsio_pure::wcs::WcsKeys>`.
+Conversions handle zero-based versus FITS one-based CRPIX, normalize CD/PC/CROTA,
+and retain all SIP terms. `orientation()` returns the increasing-Y position angle
+east of north, determinant parity, and per-axis projection-plane pixel scales.
+
+`zodiacal solve input.fits --index catalog.zdcl --output solved.fits` copies the
+input and replaces the solved HDU's WCS without re-encoding pixels. See
+[FITS WCS conventions and supported headers](docs/fits-wcs.md) for frame
+approximations, SIP inversion, and header editing details.
+
 ### In the Browser (WebAssembly)
 
 zodiacal builds for `wasm32-unknown-unknown` with default features off:

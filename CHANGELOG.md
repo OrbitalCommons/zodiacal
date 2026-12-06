@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
+
+### Added
+- FITS TAN/SIP header import/export via fitsio-pure 0.29, checked CD orientation,
+  and `solve --output` to copy a FITS image and update only its WCS header.
+  See [FITS WCS conventions](docs/fits-wcs.md).
+
+### Corrected
+- Apply all SIP terms of total degree at most the declared order, including
+  constant and linear terms. Refine inverse polynomials numerically; forward-only
+  SIP headers now invert too. Existing zero-low-order forward models are unchanged.
 
 ### Fixed
 - Benchmark pointing comparisons can select a calibrated boresight with

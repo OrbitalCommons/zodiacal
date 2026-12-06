@@ -3,7 +3,7 @@ members = ["zodiacal-tools"]
 
 [package]
 name = "zodiacal"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 description = "A blind astrometry plate-solving library"
 license = "Apache-2.0"
@@ -30,7 +30,7 @@ cli = ["dep:clap", "dep:glob", "dep:image", "dep:indicatif", "image-processing",
 
 [dependencies]
 clap = { version = "4.5.57", features = ["derive"], optional = true }
-fitsio-pure = { version = "0.14", features = ["compat"], optional = true }
+fitsio-pure = { version = "0.29", features = ["compat"], optional = true }
 glob = { version = "0.3.3", optional = true }
 image = { version = "0.25.9", optional = true }
 indicatif = { version = "0.18.3", optional = true }
