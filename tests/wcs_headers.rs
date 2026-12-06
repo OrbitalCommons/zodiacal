@@ -44,14 +44,6 @@ fn tan_and_sip_agree_with_astropy_and_fitsio() {
         let (k, j) = fixture(name);
         let sip = SipWcs::try_from(&k).unwrap();
         let fits = Wcs::new(&k).unwrap();
-        // fitsio evaluates supplied AP/BP directly, whereas Zodiacal refines
-        // that approximation. Compare true inverses using fitsio's Newton path.
-        let mut numeric_keys = k.clone();
-        if let Some(sip) = &mut numeric_keys.sip {
-            sip.ap = None;
-            sip.bp = None;
-        }
-        let numeric_inverse = Wcs::new(&numeric_keys).unwrap();
         let points = j
             .get("pixel_to_world")
             .unwrap_or(&j["wcs"][0]["points"])
@@ -85,7 +77,7 @@ fn tan_and_sip_agree_with_astropy_and_fitsio() {
             let (px, py) = sip.radec_to_pixel(ra, dec).unwrap();
             near(px + 1.0, x, 1e-6);
             near(py + 1.0, y, 1e-6);
-            let inverse = numeric_inverse
+            let inverse = fits
                 .world_to_pixel(&[ra.to_degrees(), dec.to_degrees()])
                 .unwrap();
             near(px + 1.0, inverse[0], 1e-6);

@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
 ### Added
-- FITS TAN/SIP header import/export via fitsio-pure 0.28, checked CD orientation,
+- FITS TAN/SIP header import/export via fitsio-pure 0.29, checked CD orientation,
   and `solve --output` to copy a FITS image and update only its WCS header.
   See [FITS WCS conventions](docs/fits-wcs.md).
 

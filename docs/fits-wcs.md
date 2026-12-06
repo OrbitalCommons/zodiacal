@@ -45,8 +45,9 @@ Remove previous WCS cards before inserting a new solution into an existing HDU.
 - SIP orders through nine retain every term with p+q ≤ order, including constants
   and linear terms. AP/BP supply an inverse starting estimate; Newton iteration
   solves the forward A/B equations. With no AP/BP, iteration starts from the
-  undistorted offsets. Failure to converge returns None. This differs from
-  fitsio-pure 0.28's direct, approximate AP/BP evaluation.
+  undistorted offsets. Failure to converge returns None. This matches
+  fitsio-pure 0.29's Newton-refined world_to_pixel; its separate
+  world_to_pixel_sip_inverse method returns the raw AP/BP approximation.
 - WCS names, alternate labels, original linear-keyword spelling, and frame metadata
   are not stored in TanWcs/SipWcs. Keep the original WcsKeys if those are needed.
   Dimensions and SIP coefficients round-trip exactly; angular conversion and

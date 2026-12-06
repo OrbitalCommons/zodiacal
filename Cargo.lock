@@ -1021,9 +1021,9 @@ checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
 name = "fitsio-pure"
-version = "0.28.0"
+version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2de2568ee59fafefb8cd54a009b7819afe1c1f48928e676e6854c1577987041d"
+checksum = "e4257b5a53512aa3b1187088fb1dfefd871e1b7452e20eeaa82faf1970326910"
 dependencies = [
  "bytemuck",
  "libm",
@@ -4176,7 +4176,7 @@ checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
 
 [[package]]
 name = "zodiacal"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bytemuck",
  "cdshealpix",
