@@ -16,6 +16,7 @@ Ok(())
 }
 ```
 
+`from_header` also normalizes tiled-compression image dimensions via fitsio-pure.
 `TryFrom<&WcsKeys>` supports either WCS type, including keys parsed from an HDU
 or an alternate WCS. Image dimensions must be present in `WcsKeys.naxes`.
 `TanWcs` rejects SIP rather than discarding distortion; `SipWcs` also accepts

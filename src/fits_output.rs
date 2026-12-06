@@ -63,6 +63,21 @@ pub fn write(input: &Path, output: &Path, hdu_index: usize, wcs: &TanWcs) -> io:
             .map_err(io::Error::other)?
             .ok_or_else(|| io::Error::other("missing solved HDU"))?;
         if i == hdu_index {
+            use fitsio_pure::hdu::HduInfo;
+            let naxes = match &hdu.info {
+                HduInfo::Primary { naxes, .. }
+                | HduInfo::Image { naxes, .. }
+                | HduInfo::CompressedImage { znaxes: naxes, .. } => naxes,
+                _ => return Err(io::Error::other("solved HDU is not an image")),
+            };
+            if naxes.len() != 2
+                || naxes[0] as f64 != wcs.image_size[0]
+                || naxes[1] as f64 != wcs.image_size[1]
+            {
+                return Err(io::Error::other(
+                    "solution dimensions differ from the image HDU",
+                ));
+            }
             header_bounds = Some((hdu.header_start, hdu.data_start));
         }
     }
@@ -226,7 +241,11 @@ mod tests {
         let output = tmp.path().join("solved.fits");
         let bytes = include_bytes!("../tests/fixtures/wcs/rice_i16_2d_tiles.fits");
         std::fs::write(&input, bytes).unwrap();
-        write(&input, &output, 1, &wcs()).unwrap();
+        assert!(write(&input, &output, 1, &wcs()).is_err());
+        assert!(!output.exists());
+        let mut solved = wcs();
+        solved.image_size = [37.0, 23.0];
+        write(&input, &output, 1, &solved).unwrap();
         let out = std::fs::read(output).unwrap();
         let old = parse_fits(bytes).unwrap();
         let new = parse_fits(&out).unwrap();
@@ -235,6 +254,13 @@ mod tests {
             &out[..new.hdus[1].header_start]
         );
         let (a, b) = (&old.hdus[1], &new.hdus[1]);
+        let parsed = TanWcs::from_header(&b.cards).unwrap();
+        assert_eq!(parsed.image_size, [37.0, 23.0]);
+        let keys = WcsKeys::from_hdu(b, None).unwrap().unwrap();
+        assert_eq!(
+            TanWcs::try_from(&keys).unwrap().image_size,
+            parsed.image_size
+        );
         assert_eq!(&bytes[a.data_start..], &out[b.data_start..]);
         for card in &a.cards {
             if !card.is_end()

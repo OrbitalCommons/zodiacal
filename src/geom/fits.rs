@@ -57,6 +57,21 @@ impl From<WcsGeometryError> for WcsHeaderError {
 }
 type Result<T> = std::result::Result<T, WcsHeaderError>;
 
+// A compressed image's NAXIS describes its storage table. Normalize ZNAXIS
+// through fitsio-pure before using the image dimensions.
+fn header_keys(cards: &[Card]) -> Result<WcsKeys> {
+    let keys = if cards
+        .iter()
+        .any(|c| c.keyword_str() == "ZIMAGE" && c.value == Some(Value::Logical(true)))
+    {
+        let hdu = fitsio_pure::hdu::Hdu::from_cards(cards.to_vec(), 0, 0)?;
+        WcsKeys::from_hdu(&hdu, None)?
+    } else {
+        WcsKeys::from_cards(cards, None)?
+    };
+    keys.ok_or(WcsHeaderError::MissingWcs)
+}
+
 fn unit(unit: &str) -> Result<f64> {
     match unit.trim() {
         "" | "deg" => Ok(std::f64::consts::PI / 180.0),
@@ -158,7 +173,7 @@ impl TryFrom<&WcsKeys> for TanWcs {
 }
 impl TanWcs {
     pub fn from_header(cards: &[Card]) -> Result<Self> {
-        Self::try_from(&WcsKeys::from_cards(cards, None)?.ok_or(WcsHeaderError::MissingWcs)?)
+        Self::try_from(&header_keys(cards)?)
     }
     pub fn to_wcs_keys(&self) -> Result<WcsKeys> {
         self.geometric_center_axes()?;
@@ -289,7 +304,7 @@ impl TryFrom<&WcsKeys> for SipWcs {
 }
 impl SipWcs {
     pub fn from_header(cards: &[Card]) -> Result<Self> {
-        Self::try_from(&WcsKeys::from_cards(cards, None)?.ok_or(WcsHeaderError::MissingWcs)?)
+        Self::try_from(&header_keys(cards)?)
     }
     pub fn to_wcs_keys(&self) -> Result<WcsKeys> {
         let mut k = self.tan.to_wcs_keys()?;
