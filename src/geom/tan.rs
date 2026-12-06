@@ -48,7 +48,38 @@ impl std::fmt::Display for WcsGeometryError {
 }
 impl std::error::Error for WcsGeometryError {}
 
+/// Linear orientation at the reference point, derived only from the CD matrix.
+/// For SIP this excludes distortion and is not the local orientation elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FieldOrientation {
+    /// Position angle of increasing pixel Y, east of north, in [-180, 180] degrees.
+    pub rotation_deg: f64,
+    /// Sign of the CD determinant: +1 preserves orientation, -1 reflects it.
+    pub parity: i8,
+    /// Projection-plane column lengths, X then Y, in degrees per pixel.
+    /// These are not the area-equivalent scale for a sheared matrix.
+    pub pixel_scales_deg: [f64; 2],
+}
+
 impl TanWcs {
+    /// Linear CD orientation and per-axis projection-plane scales.
+    pub fn orientation(&self) -> Result<FieldOrientation, WcsGeometryError> {
+        let [[a, b], [c, d]] = self.cd;
+        let det = a * d - b * c;
+        let scales = [a.hypot(c), b.hypot(d)];
+        if ![a, b, c, d].iter().all(|v| v.is_finite()) {
+            return Err(WcsGeometryError::NonFiniteWcs);
+        }
+        if !det.is_finite() || det == 0.0 || scales.iter().any(|s| !s.is_finite() || *s == 0.0) {
+            return Err(WcsGeometryError::DegenerateAxes);
+        }
+        Ok(FieldOrientation {
+            rotation_deg: b.atan2(d).to_degrees(),
+            parity: if det > 0.0 { 1 } else { -1 },
+            pixel_scales_deg: scales.map(f64::to_degrees),
+        })
+    }
+
     /// Geometric midpoint of zero-based pixel centers, including even dimensions.
     /// Rejects empty, fractional, or non-finite pixel counts.
     pub fn geometric_pixel_center(&self) -> Result<(f64, f64), WcsGeometryError> {

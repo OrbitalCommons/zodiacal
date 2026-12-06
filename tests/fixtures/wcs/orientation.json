@@ -1,0 +1,53 @@
+{
+  "astropy": "8.0.1",
+  "cases": {
+    "wcs_pc_cdelt": {
+      "rotation_deg": 19.85394308068872,
+      "parity": -1,
+      "pixel_scales_deg": [
+        0.00027497977882734096,
+        0.00030450179453987464
+      ]
+    },
+    "wcs_crota2": {
+      "rotation_deg": -23.499999999999996,
+      "parity": -1,
+      "pixel_scales_deg": [
+        0.00125,
+        0.00175
+      ]
+    },
+    "wcs_tan_sip": {
+      "rotation_deg": 14.816319342777646,
+      "parity": -1,
+      "pixel_scales_deg": [
+        0.0001642224101637776,
+        0.0001603309078125612
+      ]
+    },
+    "wcs_proj_tan": {
+      "rotation_deg": -28.49999999999863,
+      "parity": -1,
+      "pixel_scales_deg": [
+        0.0002799999999999959,
+        0.00030999999999999566
+      ]
+    },
+    "wcs_proj_tan_sip_forward": {
+      "rotation_deg": -40.999999999999204,
+      "parity": -1,
+      "pixel_scales_deg": [
+        0.00018999999999999077,
+        0.0002049999999999972
+      ]
+    },
+    "wcs_proj_tan_sip_inverse": {
+      "rotation_deg": -40.999999999999204,
+      "parity": -1,
+      "pixel_scales_deg": [
+        0.00018999999999999077,
+        0.0002049999999999972
+      ]
+    }
+  }
+}

@@ -8,15 +8,16 @@ use super::tan::TanWcs;
 ///
 /// Forward direction (pixel -> sky):
 ///   u, v = pixel offset from crpix
-///   U = u + sum(A[p][q] * u^p * v^q)  for p+q >= 2
-///   V = v + sum(B[p][q] * u^p * v^q)  for p+q >= 2
+///   U = u + sum(A[p][q] * u^p * v^q)  for p+q <= order
+///   V = v + sum(B[p][q] * u^p * v^q)  for p+q <= order
 ///   Then CD * (U, V) -> intermediate world coordinates -> sphere
 ///
-/// Inverse direction (sky -> pixel):
+/// Inverse direction (sky -> pixel), initial estimate:
 ///   Get (U, V) from TAN inverse projection
-///   u = U + sum(AP[p][q] * U^p * V^q)  for p+q >= 2
-///   v = V + sum(BP[p][q] * U^p * V^q)  for p+q >= 2
-///   pixel = (u + crpix[0], v + crpix[1])
+///   u = U + sum(AP[p][q] * U^p * V^q)  for p+q <= order
+///   v = V + sum(BP[p][q] * U^p * V^q)  for p+q <= order
+///   Newton iteration then solves the forward distortion equations, returning
+///   pixel = (u + crpix[0], v + crpix[1]). Missing AP/BP start from (U, V).
 #[derive(Debug, Clone)]
 pub struct SipWcs {
     /// Underlying TAN WCS.
@@ -39,14 +40,14 @@ pub struct SipWcs {
     pub bp_order: usize,
 }
 
-/// Evaluate a SIP polynomial: sum(coeffs[p][q] * u^p * v^q) for p+q >= 2.
+/// Evaluate a SIP polynomial: sum(coeffs[p][q] * u^p * v^q) for p+q <= order.
 fn eval_polynomial(coeffs: &[Vec<f64>], order: usize, u: f64, v: f64) -> f64 {
     let mut result = 0.0;
     let mut u_pow = 1.0; // u^p
     for p in 0..=order {
         let mut v_pow = 1.0; // v^q
         for q in 0..=order {
-            if p + q >= 2 && p < coeffs.len() && q < coeffs[p].len() {
+            if p + q <= order && p < coeffs.len() && q < coeffs[p].len() {
                 result += coeffs[p][q] * u_pow * v_pow;
             }
             v_pow *= v;
@@ -56,12 +57,41 @@ fn eval_polynomial(coeffs: &[Vec<f64>], order: usize, u: f64, v: f64) -> f64 {
     result
 }
 
+// Evaluate all terms, including constants/linear terms, and the Jacobian.
+fn polynomial_with_derivatives(
+    coeffs: &[Vec<f64>],
+    order: usize,
+    u: f64,
+    v: f64,
+) -> (f64, f64, f64) {
+    let (mut value, mut du, mut dv) = (0.0, 0.0, 0.0);
+    for (p, row) in coeffs.iter().enumerate().take(order + 1) {
+        for (q, &c) in row.iter().enumerate().take(order + 1 - p) {
+            value += c * u.powi(p as i32) * v.powi(q as i32);
+            if p > 0 {
+                du += c * p as f64 * u.powi(p as i32 - 1) * v.powi(q as i32);
+            }
+            if q > 0 {
+                dv += c * q as f64 * u.powi(p as i32) * v.powi(q as i32 - 1);
+            }
+        }
+    }
+    (value, du, dv)
+}
+
 /// Create a zero-filled 2D coefficient array of size (order+1) x (order+1).
 pub fn zero_coeffs(order: usize) -> Vec<Vec<f64>> {
     vec![vec![0.0; order + 1]; order + 1]
 }
 
 impl SipWcs {
+    /// Orientation of the underlying linear CD matrix, excluding SIP distortion.
+    pub fn orientation(
+        &self,
+    ) -> Result<super::tan::FieldOrientation, super::tan::WcsGeometryError> {
+        self.tan.orientation()
+    }
+
     /// Create an identity SIP WCS (zero distortion coefficients) from a TAN WCS.
     pub fn from_tan(tan: TanWcs, order: usize) -> Self {
         SipWcs {
@@ -95,7 +125,7 @@ impl SipWcs {
 
     /// Convert a unit vector on the celestial sphere to pixel coordinates.
     ///
-    /// Returns `None` if the point is behind the tangent plane.
+    /// Returns `None` behind the tangent plane or if SIP inversion fails to converge.
     pub fn xyz_to_pixel(&self, xyz: [f64; 3]) -> Option<(f64, f64)> {
         let reference = sphere::radec_to_xyz(self.tan.crval[0], self.tan.crval[1]);
         let (x, y) = sphere::star_coords(xyz, reference)?;
@@ -106,11 +136,29 @@ impl SipWcs {
         let u_big = inv_det * (self.tan.cd[1][1] * x - self.tan.cd[0][1] * y);
         let v_big = inv_det * (-self.tan.cd[1][0] * x + self.tan.cd[0][0] * y);
 
-        // Apply inverse SIP polynomial to recover original pixel offsets.
-        let u = u_big + eval_polynomial(&self.ap, self.ap_order, u_big, v_big);
-        let v = v_big + eval_polynomial(&self.bp, self.bp_order, u_big, v_big);
+        // AP/BP provide an initial estimate; refine against the forward map.
+        // They may be absent (zero arrays) or only approximate inverses.
+        let mut u = u_big + eval_polynomial(&self.ap, self.ap_order, u_big, v_big);
+        let mut v = v_big + eval_polynomial(&self.bp, self.bp_order, u_big, v_big);
 
-        Some((u + self.tan.crpix[0], v + self.tan.crpix[1]))
+        for _ in 0..50 {
+            let (a, au, av) = polynomial_with_derivatives(&self.a, self.a_order, u, v);
+            let (b, bu, bv) = polynomial_with_derivatives(&self.b, self.b_order, u, v);
+            let (du, dv) = (u + a - u_big, v + b - v_big);
+            if !du.is_finite() || !dv.is_finite() {
+                return None;
+            }
+            if du.abs().max(dv.abs()) < 1e-10 {
+                return Some((u + self.tan.crpix[0], v + self.tan.crpix[1]));
+            }
+            let det = (1.0 + au) * (1.0 + bv) - av * bu;
+            if !det.is_finite() || det.abs() < 1e-15 {
+                return None;
+            }
+            u -= ((1.0 + bv) * du - av * dv) / det;
+            v -= ((1.0 + au) * dv - bu * du) / det;
+        }
+        None
     }
 
     /// Convert pixel coordinates to (RA, Dec) in radians.
@@ -181,6 +229,33 @@ mod tests {
             cd: [[arcsec_rad, 0.0], [0.0, arcsec_rad]],
             image_size: [1024.0, 1024.0],
         }
+    }
+
+    #[test]
+    fn constant_and_linear_terms_apply_without_fits_feature() {
+        let mut sip = SipWcs::from_tan(test_tan_wcs(), 2);
+        sip.a[0][0] = 0.3;
+        sip.a[1][0] = 0.02;
+        sip.a[0][1] = -0.01;
+        sip.b[0][0] = -0.4;
+        sip.b[1][0] = 0.01;
+        sip.b[0][1] = 0.03;
+        // The rectangular allocation does not imply degree four is part of order two.
+        sip.a[2][2] = 500.0;
+        let (u, v) = (13.0, -7.0);
+        let x = sip.tan.crpix[0] + u;
+        let y = sip.tan.crpix[1] + v;
+        let expected = sip
+            .tan
+            .pixel_to_radec(x + 0.3 + 0.02 * u - 0.01 * v, y - 0.4 + 0.01 * u + 0.03 * v);
+        let actual = sip.pixel_to_radec(x, y);
+        assert_close(actual.0, expected.0, 1e-14);
+        assert_close(actual.1, expected.1, 1e-14);
+        let (px, py) = sip.radec_to_pixel(actual.0, actual.1).unwrap();
+        assert_close(px, x, 1e-7);
+        assert_close(py, y, 1e-7);
+        let constant = vec![vec![2.5]];
+        assert_eq!(eval_polynomial(&constant, 0, u, v), 2.5);
     }
 
     #[test]
