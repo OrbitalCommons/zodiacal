@@ -1,0 +1,105 @@
+# Gaia DR4 inputs and nonlinear astrometry
+
+DR4 is an explicit opt-in; existing DR3 commands and caches remain unchanged.
+The datasource implementation lives in Starfield, not the archived
+starfield-datasources repository.
+
+## Verified archive differences
+
+Gaia DR4 was released on 2026-12-02. Its consolidated gaia_source table has
+epoch J2017.5 TCB and combines several processing pipelines. Source IDs are
+release-specific; join the selected astrometry_origin table using
+winning_source_id_astro, not an arbitrary NSS row with the same source ID.
+
+The verified bulk root is
+https://cdn.gea.esac.esa.int/Gaia/gdr4/GaiaSource/ .
+Its _MD5SUM.txt lists nested data/region=.../sector_.../*.parquet objects.
+This is not DR3's flat CSV.gz layout. The official _thumbnail.parquet is a
+sample for testing, not a regional catalog. The four NSS input directories
+are under Non-single_stars: NssAccelerationAstro, NssTwoBodyOrbit,
+NssMultipleOrbits and NssVimFl.
+
+## Build and solve
+
+Build a resident index and its companions from downloaded native partitions:
+
+```sh
+zodiacal-tools build-from-shards --release dr4 \
+  --shards-dir /data/GaiaSource/data \
+  --nss-dir /data/Non-single_stars \
+  --output-prefix /indexes/dr4 --mag-limit 16 --max-quads 100000
+```
+
+Outputs include dr4.zdcl, dr4.zdcl.gaia and dr4.zdcl.nss.json.
+Keep all three together. The NSS JSON is versioned, declares Dr4, and
+retains the full nonlinear parameters and model-row provenance, rather than
+freezing a prediction into the catalog.
+
+```sh
+zodiacal solve frame.fits --index /indexes/dr4.zdcl \
+  --obs-epoch 2019.25 --flux-ratios flux-ratios.json
+```
+
+Epochs are Julian TCB years. The optional JSON maps consolidated source IDs
+to calibrated G-band flux/reference-flux ratios, for example
+{"123456789": 1.08}. Raw detector counts are not those ratios.
+A VIM source without its flux ratio returns an error, including at the
+reference epoch. Some published DR4 VIM reference fluxes are absent; the
+code does not invent them.
+
+For bundle building, build-from-excerpt-series accepts --release dr4,
+--nss-dir and --source-depth N with already HEALPix-partitioned
+shard_CELL.parquet files. Raw ESA region/sector directories are not by-cell
+excerpts. The declared depth must match the actual partitioning. A companion
+PREFIX.zdcl.bundle.nss.json is written for directory and ZIP bundles.
+DR4 builds currently require an empty work directory: model records are not
+yet checkpointed with the existing resumable cell manifest.
+
+Library consumers can use astrometry::load_index_at for resident files,
+or ZdclBundle::solve_region_with_astrometry with AstrometryInputs and
+SolverConfig::obs_epoch. AstrometryModels::prepare_fragment is the lower-level
+entry point. It evaluates linear and nonlinear positions, regenerates quad
+codes and clears proper motion in the prepared fragment, preventing a second
+propagation in solving or refitting. Keep the original catalog/model inputs
+for another epoch. Region selection happens before propagation; allow enough
+loading-region padding for the expected motion.
+
+## Model coverage and limits
+
+Supported: centered acceleration/jerk; photocentre Keplerian orbits;
+single-orbit plus acceleration/jerk; two-orbit solutions; VIMF/VIML,
+VIMA2/VIMA4 and VIMO. Missing model rows and unknown solution types fail
+explicitly. Purely spectroscopic/eclipsing solutions without a sky-plane
+orbit are not interpreted as astrometric orbits.
+
+The acceleration basis is (dt²-1.5²)/2; jerk is dt*(dt²-2²)/6.
+The correction at dt=0 is not subtracted: the published mean/barycentre
+position need not equal the instantaneous photocentre. Orbits use
+east=B*X+G*Y and north=A*X+F*Y with periastron days relative to J2017.5.
+The eccentric anomaly is solved with bracketed Newton iteration.
+
+Predictions implement the barycentric tangent-plane model. They do not
+propagate covariance or add observer parallax, aberration, perspective
+acceleration, or light-time corrections. They are not a replacement for a
+complete apparent-place calculation. Polynomial extrapolation well outside
+the observing span can be poor; a successful calculation is not a guarantee
+of astrophysical validity. Reliability flags and model quality remain
+available upstream; no new blanket quality cut is imposed here.
+
+## References and validation
+
+- [ESA gaia_source data model](https://gea.esac.esa.int/archive/documentation/GDR4/Gaia_archive/chap_datamodel/sec_dm_main_source_catalogue/ssec_dm_gaia_source.html):
+  release, epoch, consolidation and source-ID semantics.
+- [ESA astrometric models](https://gea.esac.esa.int/archive/documentation/GDR4/Data_analysis/chap_cu4nss/sec_cu4nss_astrobin/ssec_cu4nss_astrobin_models.html):
+  equations 11.5–11.23, including centered acceleration and VIM flux dependence.
+- [Sahlmann et al., DR4 astrometric orbit determination](https://arxiv.org/html/2612.02820v1):
+  sections 3.1.2–3.1.3 confirm the centered basis and Thiele–Innes conventions
+  for alternative and multiple-orbit solutions.
+
+Tests use small real ESA Parquet excerpts, analytic phase/centering/flux
+checks, sidecar round trips and rebuilt index geometry. They do not claim
+independent observational validation of every DR4 solution.
+
+The CLI `batch-solve` command rejects indexes with nonlinear companions; use
+`solve --obs-epoch` per observation or the model-aware library API. Keep the
+model companion with its index: the legacy `Index::load` API does not load it.

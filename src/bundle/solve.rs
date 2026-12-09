@@ -91,11 +91,46 @@ impl ZdclBundle {
         region: &SkyRegion,
         config: &SolverConfig,
     ) -> Result<RegionalSolveReport, RegionalSolveError> {
+        self.solve_region_impl(sources, image_size, region, config, None)
+    }
+
+    /// Evaluate retained DR4 models at config.obs_epoch before solving.
+    /// Flux ratios must be calibrated G-band F(t)/reference F for VIM sources.
+    /// The bundle must declare Dr4 provenance. Positions and quad codes are
+    /// regenerated before search; preparation is included in index_elapsed.
+    pub fn solve_region_with_astrometry(
+        &self,
+        sources: &[DetectedSource],
+        image_size: (f64, f64),
+        region: &SkyRegion,
+        config: &SolverConfig,
+        astrometry: crate::astrometry::AstrometryInputs<'_>,
+    ) -> Result<RegionalSolveReport, RegionalSolveError> {
+        self.solve_region_impl(sources, image_size, region, config, Some(astrometry))
+    }
+
+    fn solve_region_impl(
+        &self,
+        sources: &[DetectedSource],
+        image_size: (f64, f64),
+        region: &SkyRegion,
+        config: &SolverConfig,
+        astrometry: Option<crate::astrometry::AstrometryInputs<'_>>,
+    ) -> Result<RegionalSolveReport, RegionalSolveError> {
         let total_start = Instant::now();
         validate_sources(sources, image_size).map_err(SolveInputError::from)?;
         region.validate().map_err(SolveInputError::from)?;
         config.validate().map_err(SolveInputError::from)?;
 
+        if astrometry.is_some()
+            && (config.obs_epoch.is_none()
+                || self.manifest().build_metadata.source.release != "Dr4")
+        {
+            return Err(RegionalSolveError::Load(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "nonlinear preparation requires a Dr4 bundle and config.obs_epoch",
+            )));
+        }
         let load_start = Instant::now();
         let multi = self.load_region(region).map_err(RegionalSolveError::Load)?;
         let load_elapsed = load_start.elapsed();
@@ -107,7 +142,18 @@ impl ZdclBundle {
             .sum();
         let bands_loaded = multi.fragments.len();
         let index_start = Instant::now();
-        let indexes: Vec<Index> = multi.fragments.into_iter().map(Index::from).collect();
+        let indexes: Vec<Index> = multi
+            .fragments
+            .into_iter()
+            .map(|fragment| match astrometry {
+                Some(inputs) => inputs
+                    .models
+                    .prepare_fragment(fragment, config.obs_epoch.unwrap(), inputs.flux_ratios)
+                    .map(Index::from),
+                None => Ok(Index::from(fragment)),
+            })
+            .collect::<io::Result<_>>()
+            .map_err(RegionalSolveError::Load)?;
         let index_elapsed = index_start.elapsed();
         let index_refs: Vec<&Index> = indexes.iter().collect();
         let solve_start = Instant::now();
