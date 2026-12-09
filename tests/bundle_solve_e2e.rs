@@ -409,4 +409,48 @@ fn bundle_solves_synthetic_pointings() {
         "expected all {} pointings to solve_checked, got {}",
         n_attempted, n_solved,
     );
+    // The model-aware path requires explicit release provenance and epoch,
+    // and returns prepared indexes usable by the existing solver/refitter.
+    let models = zodiacal::astrometry::AstrometryModels::default();
+    let flux = std::collections::BTreeMap::new();
+    let inputs = zodiacal::astrometry::AstrometryInputs {
+        models: &models,
+        flux_ratios: &flux,
+    };
+    let (truth, sources) = synth_pointing(&source, cells[0], PI / 14.0);
+    let region = SkyRegion::from_degrees(Equatorial::new(truth.crval[0], truth.crval[1]), 1.5);
+    let config = SolverConfig {
+        obs_epoch: Some(2019.0),
+        ..SolverConfig::default()
+    };
+    assert!(
+        bundle
+            .solve_region_with_astrometry(&sources, IMAGE_SIZE, &region, &config, inputs)
+            .is_err()
+    );
+    let mut manifest = bundle.manifest().clone();
+    manifest.build_metadata.source.release = "Dr4".into();
+    manifest.save(&bundle_path.join("manifest.json")).unwrap();
+    let dr4 = ZdclBundle::open(&bundle_path).unwrap();
+    assert!(
+        dr4.solve_region_with_astrometry(
+            &sources,
+            IMAGE_SIZE,
+            &region,
+            &SolverConfig::default(),
+            inputs
+        )
+        .is_err()
+    );
+    let prepared = dr4
+        .solve_region_with_astrometry(&sources, IMAGE_SIZE, &region, &config, inputs)
+        .unwrap();
+    assert!(matches!(prepared.solve.outcome, SolveOutcome::Solved(_)));
+    assert!(
+        prepared
+            .indexes
+            .iter()
+            .flat_map(|i| &i.stars)
+            .all(|s| s.ref_epoch == 2019.0 && s.pmra == 0.0 && s.pmdec == 0.0)
+    );
 }

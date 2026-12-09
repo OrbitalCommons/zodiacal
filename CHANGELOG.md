@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Opt-in Gaia DR4 Parquet ingestion and retained nonlinear astrometry, including
+  acceleration, orbital and variability-induced photocentre motion. See
+  [DR4 input and model conventions](docs/gaia-dr4.md).
+
 ## 1.2.0
 
 ### Added

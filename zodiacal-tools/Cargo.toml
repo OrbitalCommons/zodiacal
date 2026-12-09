@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 zodiacal = { path = "..", version = "1.0.0" }
 cdshealpix = "0.9"
-starfield = { version = "0.18", features = ["gaia"] }
+starfield = { version = "0.18.2", git = "https://github.com/OrbitalCommons/starfield", rev = "b698ad19438fd9652fdd3c82081cbf20769755d3", features = ["gaia-dr4"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive"] }
 rayon = "1.11"

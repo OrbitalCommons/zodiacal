@@ -441,3 +441,6 @@ Key design decisions:
 ## License
 
 See [LICENSE](LICENSE) for details.
+
+Gaia DR4 native Parquet inputs and nonlinear astrometry are documented in
+[DR4 input and model conventions](docs/gaia-dr4.md). DR3 remains the default.

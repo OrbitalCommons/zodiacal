@@ -13,6 +13,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 use zodiacal::index::source::DEFAULT_CELL_DEPTH;
 
+mod gaia_release;
+use gaia_release::GaiaRelease;
+
 mod bench_boresight;
 mod bench_bundle;
 mod bench_indexes;
@@ -62,7 +65,7 @@ impl From<OutputFormatArg> for OutputFormat {
 #[derive(Subcommand)]
 enum Commands {
     /// Build a `.zdcl` index plus a `.zdcl.gaia` refinement sidecar
-    /// from a directory of Gaia DR3 `GaiaSource_*.csv.gz` (or
+    /// from Gaia DR3 CSV.gz or DR4 native Parquet partitions (or
     /// excerpt-cache `shard_*.csv.gz`) shards in one pass.
     ///
     /// Reads every shard once, applies the magnitude limit, then builds
@@ -73,6 +76,13 @@ enum Commands {
     /// Each star is ~120 bytes, so G≤16 (~83 M stars) is the practical
     /// ceiling on a 64 GB box; G>17 is rejected up front.
     BuildFromShards {
+        /// Gaia release; DR4 uses native Parquet partitions.
+        #[arg(long, value_enum, default_value = "dr3")]
+        release: GaiaRelease,
+        /// DR4 Non-single_stars directory containing model-table subdirectories.
+        #[arg(long)]
+        nss_dir: Option<PathBuf>,
+
         /// Directory containing `*.csv(.gz)` shards. If omitted, uses
         /// the starfield-managed cache (`Downloader::<Dr3>::list_cached()`).
         #[arg(long)]
@@ -248,6 +258,17 @@ enum Commands {
     /// `--cell-depth` equals the excerpt's depth. Cross-depth
     /// resharding is rejected with a clear error.
     BuildFromExcerptSeries {
+        /// HEALPix depth of input shard_N files (required for DR4).
+        #[arg(long)]
+        source_depth: Option<u8>,
+
+        /// Gaia release; DR4 uses native Parquet partitions.
+        #[arg(long, value_enum, default_value = "dr3")]
+        release: GaiaRelease,
+        /// DR4 Non-single_stars directory containing model-table subdirectories.
+        #[arg(long)]
+        nss_dir: Option<PathBuf>,
+
         /// Directory containing `shard_NNNN.csv.gz` files. Omit to use
         /// the starfield-gaia cache directory.
         #[arg(long)]
@@ -336,6 +357,8 @@ fn main() {
     let cli = Cli::parse();
     match &cli.command {
         Commands::BuildFromShards {
+            release,
+            nss_dir,
             shards_dir,
             output_prefix,
             mag_limit,
@@ -346,6 +369,8 @@ fn main() {
             threads,
         } => {
             let cfg = BuildFromShardsConfig {
+                release: *release,
+                nss_dir: nss_dir.clone(),
                 shards_dir: shards_dir.clone(),
                 output_prefix: output_prefix.clone(),
                 mag_limit: *mag_limit,
@@ -436,6 +461,9 @@ fn main() {
             }
         }
         Commands::BuildFromExcerptSeries {
+            source_depth,
+            release,
+            nss_dir,
             excerpt_dir,
             work_dir,
             output_prefix,
@@ -454,6 +482,9 @@ fn main() {
             manifest_save_interval_secs,
         } => {
             let cfg = BuildFromExcerptSeriesConfig {
+                source_depth: *source_depth,
+                release: *release,
+                nss_dir: nss_dir.clone(),
                 excerpt_dir: excerpt_dir.clone(),
                 work_dir: work_dir.clone(),
                 output_prefix: output_prefix.clone(),
