@@ -87,6 +87,8 @@ enum Commands {
     /// Each star is ~120 bytes, so G≤16 (~83 M stars) is the practical
     /// ceiling on a 64 GB box; G>17 is rejected up front.
     BuildFromShards {
+        #[command(flatten)]
+        epoch: gaia_release::EpochArgs,
         /// Gaia release; DR4 uses native Parquet partitions.
         #[arg(long, value_enum, default_value = "dr3")]
         release: GaiaRelease,
@@ -269,6 +271,8 @@ enum Commands {
     /// `--cell-depth` equals the excerpt's depth. Cross-depth
     /// resharding is rejected with a clear error.
     BuildFromExcerptSeries {
+        #[command(flatten)]
+        epoch: gaia_release::EpochArgs,
         /// Repartition native catalog files by their sky coordinates.
         #[arg(long)]
         native_partitions: bool,
@@ -382,6 +386,7 @@ fn main() {
             }
         },
         Commands::BuildFromShards {
+            epoch,
             release,
             nss_dir,
             shards_dir,
@@ -393,7 +398,12 @@ fn main() {
             cell_depth,
             threads,
         } => {
+            let astrometry = epoch.settings().unwrap_or_else(|error| {
+                eprintln!("{error}");
+                process::exit(1)
+            });
             let cfg = BuildFromShardsConfig {
+                astrometry,
                 release: *release,
                 nss_dir: nss_dir.clone(),
                 shards_dir: shards_dir.clone(),
@@ -486,6 +496,7 @@ fn main() {
             }
         }
         Commands::BuildFromExcerptSeries {
+            epoch,
             native_partitions,
             source_depth,
             release,
@@ -507,7 +518,12 @@ fn main() {
             prune_work_dir,
             manifest_save_interval_secs,
         } => {
+            let astrometry = epoch.settings().unwrap_or_else(|error| {
+                eprintln!("{error}");
+                process::exit(1)
+            });
             let cfg = BuildFromExcerptSeriesConfig {
+                astrometry,
                 native_partitions: *native_partitions,
                 source_depth: *source_depth,
                 release: *release,

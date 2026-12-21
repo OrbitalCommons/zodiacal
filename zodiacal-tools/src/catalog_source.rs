@@ -1,5 +1,4 @@
 //! Repartition native catalog partitions into disk-backed HEALPix cells.
-use crate::build_from_excerpt_series::core_to_cell_star;
 use crate::gaia_release::{self, GaiaRelease, Models};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,6 +19,7 @@ impl NativeCatalog {
         depth: u8,
         mag_limit: f64,
         models: &Models,
+        astrometry: &gaia_release::BuildAstrometry,
     ) -> Result<Self, String> {
         if depth > 14 {
             return Err("native catalog cell depth must be <= 14 (u32 cell ids)".into());
@@ -34,7 +34,7 @@ impl NativeCatalog {
         for (partition, file) in files.iter().enumerate() {
             let mut cells: BTreeMap<u32, Vec<GaiaRecord>> = BTreeMap::new();
             for row in gaia_release::read(file, release, mag_limit, models)? {
-                let star = core_to_cell_star(&row.core, row.radial_velocity, row.ruwe);
+                let star = gaia_release::prepare_row(&row, astrometry)?;
                 if !star.ra_rad.is_finite()
                     || !star.dec_rad.is_finite()
                     || !(0.0..std::f64::consts::TAU).contains(&star.ra_rad)
@@ -126,7 +126,8 @@ mod tests {
         )
         .unwrap();
         let output = tmp.path().join("dr4");
-        run(&BuildFromExcerptSeriesConfig {
+        let cfg = BuildFromExcerptSeriesConfig {
+            astrometry: Default::default(),
             native_partitions: true,
             source_depth: None,
             release: GaiaRelease::Dr4,
@@ -147,8 +148,8 @@ mod tests {
             threads: None,
             prune_work_dir: false,
             manifest_save_interval_secs: 0,
-        })
-        .unwrap();
+        };
+        run(&cfg).unwrap();
         let bundle = ZdclBundle::open(tmp.path().join("dr4.zdcl.bundle")).unwrap();
         let region = SkyRegion::from_degrees(
             Equatorial::new(44.0_f64.to_radians(), 10.0_f64.to_radians()),
@@ -170,6 +171,93 @@ mod tests {
                 record.source_id
             );
         }
+
+        let mut evolved = cfg;
+        evolved.work_dir = tmp.path().join("work-2030");
+        evolved.output_prefix = tmp.path().join("dr4-2030");
+        evolved.astrometry.epoch = Some(zodiacal::epoch::EpochOptions::new(2030.0, 100.0).unwrap());
+        run(&evolved).unwrap();
+        let future = ZdclBundle::open(tmp.path().join("dr4-2030.zdcl.bundle")).unwrap();
+        let data = future.load_region(&region).unwrap();
+        assert_eq!(data.gaia_records.len(), 8);
+        assert!(data.gaia_records.iter().all(|r| r.ref_epoch == 2030.0));
+        let provenance = future
+            .manifest()
+            .build_metadata
+            .source
+            .astrometry
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (provenance.catalog_epoch, provenance.position_epoch),
+            (2017.5, 2030.0)
+        );
+        assert_eq!(
+            data.fragments[0]
+                .metadata
+                .as_ref()
+                .unwrap()
+                .position_epoch(),
+            2030.0
+        );
+    }
+
+    #[test]
+    fn epoch_propagation_precedes_cell_assignment() {
+        use starfield::catalogs::gaia::{Dr3, common::traits::GaiaRelease as _};
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("input");
+        std::fs::create_dir(&input).unwrap();
+        let schema = Dr3::arrow_schema();
+        let header = schema
+            .fields()
+            .iter()
+            .map(|f| f.name().as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let values = schema
+            .fields()
+            .iter()
+            .map(|f| match f.name().as_str() {
+                "source_id" | "solution_id" => "1",
+                "ref_epoch" => "2016.0",
+                "ra" => "44.999",
+                "dec" => "0",
+                "pmra" => "10000",
+                "pmdec" => "0",
+                "phot_g_mean_mag" => "10",
+                _ if !f.is_nullable() => "0",
+                _ => "",
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        std::fs::write(input.join("star.csv"), format!("{header}\n{values}\n")).unwrap();
+        let original_cell = cdshealpix::nested::hash(5, 44.999_f64.to_radians(), 0.0) as u32;
+        let settings = gaia_release::BuildAstrometry {
+            epoch: Some(zodiacal::epoch::EpochOptions::new(2030.0, 100.0).unwrap()),
+            ..Default::default()
+        };
+        let source = NativeCatalog::prepare(
+            &input,
+            &tmp.path().join("scratch"),
+            GaiaRelease::Dr3,
+            5,
+            22.0,
+            &Models::new(),
+            &settings,
+        )
+        .unwrap();
+        assert_eq!(source.chunks.len(), 1);
+        let (&cell, _) = source.chunks.first_key_value().unwrap();
+        assert_ne!(cell, original_cell);
+        let stars = source.stars_in_cell(cell).unwrap();
+        assert_eq!(stars.len(), 1);
+        assert_eq!(stars[0].gaia.ref_epoch, 2030.0);
+        assert_eq!(
+            cdshealpix::nested::hash(5, stars[0].ra_rad, stars[0].dec_rad) as u32,
+            cell
+        );
+        assert!(source.stars_in_cell(original_cell).unwrap().is_empty());
     }
 
     #[test]
@@ -189,6 +277,7 @@ mod tests {
             0,
             22.0,
             &Models::new(),
+            &gaia_release::BuildAstrometry::default(),
         )
         .unwrap();
         assert!(

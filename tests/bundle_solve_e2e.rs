@@ -240,6 +240,7 @@ fn build_test_bundle(work_dir: &Path, output_dir: &Path, source: &ClusteredSourc
                 .parse::<DateTime<chrono::Utc>>()
                 .unwrap(),
             source: BuildSource {
+                astrometry: None,
                 kind: "synthetic".into(),
                 release: "test".into(),
                 path: "/dev/null".into(),

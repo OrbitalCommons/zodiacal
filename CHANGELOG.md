@@ -3,12 +3,18 @@
 ## Unreleased
 
 ### Added
+- Target-epoch Gaia index construction (`--epoch`), including full linear
+  catalog-state transport, retained NSS predictions, explicit missing-motion
+  uncertainty, epoch provenance and stale-index solve diagnostics. See
+  [epoch conventions and measured comparison](docs/index-epochs.md).
 - Opt-in native Gaia DR4 Parquet ingestion and Datastore acquisition, preserving
   per-source catalog epochs and selected nonlinear astrometry models.
 - Disk-backed native partition-to-bundle building and explicit model-aware
   resident/regional solving. See [DR4 inputs](docs/gaia-dr4.md).
 
 ### Changed
+- Public `IndexMetadata`, `BuildSource` and `SolveStats` gain epoch fields;
+  downstream struct literals need migration. Intended for Zodiacal 2.0.0.
 - Use published Starfield 0.19 as the foundation for Gaia DR4 ingestion.
   Callers passing Starfield coordinate types (for example into `SkyRegion`)
   must align their Starfield dependency to 0.19; this crosses a public

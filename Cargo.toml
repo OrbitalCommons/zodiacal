@@ -48,6 +48,7 @@ starfield = { version = "0.19.0", default-features = false }
 zip = { version = "9.4.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 lru = "0.18.0"
 web-time = "1"
+sofars = "0.6.3"
 
 [dev-dependencies]
 tempfile = "3.10"

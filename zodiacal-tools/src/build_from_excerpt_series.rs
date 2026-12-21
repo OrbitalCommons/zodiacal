@@ -65,6 +65,7 @@ pub enum OutputFormat {
 /// invokes [`run`].
 #[derive(Debug, Clone)]
 pub struct BuildFromExcerptSeriesConfig {
+    pub astrometry: gaia_release::BuildAstrometry,
     pub native_partitions: bool,
     pub source_depth: Option<u8>,
     pub release: GaiaRelease,
@@ -114,6 +115,7 @@ pub struct BuildFromExcerptSeriesConfig {
 
 /// Top-level entry point.
 pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
+    let native_partitions = cfg.native_partitions || cfg.astrometry.epoch.is_some();
     if !cfg.mag_limit.is_finite() || cfg.mag_limit > MAX_MAG_LIMIT {
         return Err(format!(
             "--mag-limit {} exceeds hard cap {}; tighten the limit or run a deeper build with a streaming sidecar.",
@@ -141,7 +143,7 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
     }
     // Model retention is collected while visiting source shards. Until it is
     // checkpointed with the cell manifest, DR4 resumes must not skip shards.
-    if (cfg.release == GaiaRelease::Dr4 || cfg.native_partitions)
+    if (cfg.release == GaiaRelease::Dr4 || native_partitions)
         && cfg.work_dir.exists()
         && std::fs::read_dir(&cfg.work_dir)
             .map_err(|e| e.to_string())?
@@ -153,7 +155,7 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
                 .into(),
         );
     }
-    if cfg.release == GaiaRelease::Dr4 && !cfg.native_partitions && cfg.source_depth.is_none() {
+    if cfg.release == GaiaRelease::Dr4 && !native_partitions && cfg.source_depth.is_none() {
         return Err("DR4 requires --source-depth; sparse shard numbers cannot determine it".into());
     }
     let models = gaia_release::models(cfg.nss_dir.as_deref())?;
@@ -192,7 +194,7 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
     eprintln!("Excerpt source: {source_label}");
 
     let retained;
-    let source: Box<dyn CellStarSource> = if cfg.native_partitions {
+    let source: Box<dyn CellStarSource> = if native_partitions {
         let source = crate::catalog_source::NativeCatalog::prepare(
             &excerpt_dir,
             &cfg.work_dir.join("source-cells"),
@@ -200,6 +202,7 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
             cfg.cell_depth,
             cfg.mag_limit,
             &models,
+            &cfg.astrometry,
         )?;
         retained = source.retained.clone();
         Box::new(source)
@@ -277,7 +280,11 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
             build_started_utc: started,
             build_finished_utc: finished,
             source: BuildSource {
-                kind: if cfg.native_partitions {
+                astrometry: Some(zodiacal::epoch::IndexAstrometry::gaia(
+                    cfg.release.label(),
+                    cfg.astrometry.epoch,
+                )),
+                kind: if native_partitions {
                     "gaia-native-partitions"
                 } else if cfg.release == GaiaRelease::Dr4 {
                     "gaia-dr4-parquet-bycell"
@@ -1121,6 +1128,7 @@ mod tests {
                 build_started_utc: "2026-05-05T00:00:00Z".parse::<DateTime<Utc>>().unwrap(),
                 build_finished_utc: "2026-05-05T01:00:00Z".parse::<DateTime<Utc>>().unwrap(),
                 source: BuildSource {
+                    astrometry: None,
                     kind: "test-fixture".into(),
                     release: "test".into(),
                     path: "/tmp".into(),

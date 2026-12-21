@@ -126,6 +126,13 @@ impl AstrometryModels {
             star.pmdec = 0.0;
             star.ref_epoch = epoch;
         }
+        if let Some(astrometry) = fragment
+            .metadata
+            .as_mut()
+            .and_then(|m| m.astrometry.as_mut())
+        {
+            astrometry.position_epoch = epoch;
+        }
         fragment.codes.clear();
         for quad in &mut fragment.quads {
             if quad.star_ids.iter().any(|&i| i >= fragment.stars.len()) {

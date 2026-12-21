@@ -84,6 +84,9 @@ propagation in solving or refitting. Keep the original catalog/model inputs
 for another epoch. Region selection happens before propagation; allow enough
 loading-region padding for the expected motion.
 
+For target-epoch index construction, uncertainty assumptions, epoch metadata,
+and the independent high-PM solve comparison, see [index epochs](index-epochs.md).
+
 ## Model coverage and limits
 
 Supported: centered acceleration/jerk; photocentre Keplerian orbits;
