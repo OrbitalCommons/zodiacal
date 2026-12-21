@@ -9,12 +9,9 @@
 //! directory laid out as `shard_NNNN.csv.gz` files (one per HEALPix
 //! cell at the excerpt's depth).
 //!
-//! ## Source-depth constraint (PR6 v1)
-//!
-//! The CLI only supports the **fast path** where the excerpt's HEALPix
-//! depth equals the bundle's `--cell-depth`. Cross-depth resharding (a
-//! bundle built deeper or shallower than its source excerpt) is a
-//! follow-up and rejected with a clear error today.
+//! Native inputs can be repartitioned by position with `--native-partitions`.
+//! By-cell excerpts support identity and finer-depth partitioning; their
+//! declared or inferred source depth must not exceed the bundle depth.
 //!
 //! ## Scale-band derivation
 //!
@@ -28,9 +25,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use crate::gaia_release::{self, GaiaRelease};
 use chrono::Utc;
 use starfield::catalogs::gaia::download::Downloader;
-use starfield::catalogs::gaia::{Dr3, Dr3Catalog, Dr3Entry};
+use starfield::catalogs::gaia::{Dr3, GaiaCore};
+use zodiacal::astrometry::{AstrometryModels, SourceModel};
 
 use zodiacal::bundle::ZdclBundle;
 use zodiacal::bundle::gaia_shard::GaiaRecord;
@@ -66,6 +65,10 @@ pub enum OutputFormat {
 /// invokes [`run`].
 #[derive(Debug, Clone)]
 pub struct BuildFromExcerptSeriesConfig {
+    pub native_partitions: bool,
+    pub source_depth: Option<u8>,
+    pub release: GaiaRelease,
+    pub nss_dir: Option<PathBuf>,
     /// Bycell excerpt directory containing `shard_NNNN.csv.gz` files
     /// (one per HEALPix cell at the excerpt's depth). `None` falls back
     /// to the starfield-managed cache directory.
@@ -84,8 +87,7 @@ pub struct BuildFromExcerptSeriesConfig {
     /// Per-cell brightness-truncation cap (applied after the per-cell
     /// stars are loaded but before quad emission).
     pub max_stars_per_cell: usize,
-    /// HEALPix nested-scheme depth at which the bundle is sharded. Must
-    /// match the source excerpt's depth (PR6 v1 constraint).
+    /// HEALPix nested-scheme depth at which the bundle is sharded.
     pub cell_depth: u8,
     /// Number of scale bands to emit.
     pub bands: usize,
@@ -134,6 +136,27 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
         return Err("--max-stars-per-cell must be > 0".to_string());
     }
 
+    if cfg.release == GaiaRelease::Dr4 && cfg.excerpt_dir.is_none() {
+        return Err("DR4 requires --excerpt-dir with native or by-cell Parquet files".into());
+    }
+    // Model retention is collected while visiting source shards. Until it is
+    // checkpointed with the cell manifest, DR4 resumes must not skip shards.
+    if (cfg.release == GaiaRelease::Dr4 || cfg.native_partitions)
+        && cfg.work_dir.exists()
+        && std::fs::read_dir(&cfg.work_dir)
+            .map_err(|e| e.to_string())?
+            .next()
+            .is_some()
+    {
+        return Err(
+            "DR4 model builds require an empty --work-dir; resuming would omit model records"
+                .into(),
+        );
+    }
+    if cfg.release == GaiaRelease::Dr4 && !cfg.native_partitions && cfg.source_depth.is_none() {
+        return Err("DR4 requires --source-depth; sparse shard numbers cannot determine it".into());
+    }
+    let models = gaia_release::models(cfg.nss_dir.as_deref())?;
     let started = Utc::now();
     let t0 = Instant::now();
 
@@ -168,19 +191,36 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
     };
     eprintln!("Excerpt source: {source_label}");
 
-    let source = BycellExcerptSource::open(
-        &excerpt_dir,
-        cfg.cell_depth,
-        cfg.mag_limit,
-        cfg.max_stars_per_cell,
-    )?;
-    eprintln!(
-        "Indexed {} populated shard(s) at source_depth={}; bundle_depth={} (cell_count={})",
-        source.populated_count(),
-        source.source_depth(),
-        cfg.cell_depth,
-        source.cell_count(),
-    );
+    let retained;
+    let source: Box<dyn CellStarSource> = if cfg.native_partitions {
+        let source = crate::catalog_source::NativeCatalog::prepare(
+            &excerpt_dir,
+            &cfg.work_dir.join("source-cells"),
+            cfg.release,
+            cfg.cell_depth,
+            cfg.mag_limit,
+            &models,
+        )?;
+        retained = source.retained.clone();
+        Box::new(source)
+    } else {
+        let mut source = BycellExcerptSource::open_with_depth(
+            &excerpt_dir,
+            cfg.cell_depth,
+            cfg.mag_limit,
+            cfg.max_stars_per_cell,
+            cfg.source_depth,
+            cfg.release,
+        )?;
+        source.models = models;
+        eprintln!(
+            "Indexed {} populated shards at depth {}",
+            source.populated_count(),
+            source.source_depth()
+        );
+        retained = source.retained.clone();
+        Box::new(source)
+    };
 
     let bands = derive_scale_bands(
         cfg.bands,
@@ -208,7 +248,7 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
         work_dir: cfg.work_dir.clone(),
     };
 
-    let summary = build_bundle_work_dir(&source, &multi_cfg, &paths)
+    let summary = build_bundle_work_dir(source.as_ref(), &multi_cfg, &paths)
         .map_err(|e| format!("build_bundle_work_dir failed: {e}"))?;
     let build_elapsed = t0.elapsed();
     eprintln!(
@@ -220,6 +260,13 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
         summary.n_stars,
     );
 
+    if cfg.release == GaiaRelease::Dr4 {
+        retained
+            .lock()
+            .unwrap()
+            .save(with_suffix(&cfg.output_prefix, "zdcl.bundle.nss.json"))
+            .map_err(|e| e.to_string())?;
+    }
     // Tidy phase.
     let finished = Utc::now();
     let metadata = TidyMetadata {
@@ -230,8 +277,15 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
             build_started_utc: started,
             build_finished_utc: finished,
             source: BuildSource {
-                kind: "starfield-datasources-bycell".to_string(),
-                release: "Dr3".to_string(),
+                kind: if cfg.native_partitions {
+                    "gaia-native-partitions"
+                } else if cfg.release == GaiaRelease::Dr4 {
+                    "gaia-dr4-parquet-bycell"
+                } else {
+                    "starfield-datasources-bycell"
+                }
+                .to_string(),
+                release: cfg.release.label().to_string(),
                 path: excerpt_dir.display().to_string(),
             },
         },
@@ -376,6 +430,9 @@ fn derive_scale_bands(
 ///
 /// Coarser bundles (`bundle_depth < source_depth`) are rejected.
 pub struct BycellExcerptSource {
+    release: GaiaRelease,
+    models: gaia_release::Models,
+    retained: std::sync::Arc<std::sync::Mutex<AstrometryModels>>,
     // (Debug impl below — Mutex doesn't auto-derive a useful Debug.)
     /// `source_cell_id (= shard index at source_depth) -> CSV path`.
     cell_files: HashMap<u32, PathBuf>,
@@ -470,11 +527,29 @@ impl BycellExcerptSource {
     /// index range determines `source_depth` (chosen as the smallest
     /// depth whose `12 * 4^depth` count exceeds the largest shard id).
     /// `bundle_depth` may equal or exceed `source_depth`.
+    #[cfg(test)]
     pub fn open(
         excerpt_dir: &Path,
         bundle_depth: u8,
         mag_limit: f64,
         max_stars_per_cell: usize,
+    ) -> Result<Self, String> {
+        Self::open_with_depth(
+            excerpt_dir,
+            bundle_depth,
+            mag_limit,
+            max_stars_per_cell,
+            None,
+            GaiaRelease::Dr3,
+        )
+    }
+    pub fn open_with_depth(
+        excerpt_dir: &Path,
+        bundle_depth: u8,
+        mag_limit: f64,
+        max_stars_per_cell: usize,
+        depth: Option<u8>,
+        release: GaiaRelease,
     ) -> Result<Self, String> {
         if !excerpt_dir.is_dir() {
             return Err(format!(
@@ -495,9 +570,16 @@ impl BycellExcerptSource {
                 Some(n) => n,
                 None => continue,
             };
+            if (release == GaiaRelease::Dr4) != name.ends_with(".parquet") {
+                continue;
+            }
             let stripped = match name
                 .strip_prefix("shard_")
-                .and_then(|s| s.strip_suffix(".csv.gz"))
+                .and_then(|s| s.strip_suffix(".parquet"))
+                .or_else(|| {
+                    name.strip_prefix("shard_")
+                        .and_then(|s| s.strip_suffix(".csv.gz"))
+                })
                 .or_else(|| {
                     name.strip_prefix("shard_")
                         .and_then(|s| s.strip_suffix(".csv"))
@@ -509,7 +591,9 @@ impl BycellExcerptSource {
                 Ok(v) => v,
                 Err(_) => continue,
             };
-            cell_files.insert(idx, path);
+            if cell_files.insert(idx, path).is_some() {
+                return Err(format!("multiple input files for HEALPix shard {idx}"));
+            }
         }
         if cell_files.is_empty() {
             return Err(format!(
@@ -528,6 +612,12 @@ impl BycellExcerptSource {
                     "shard index {max_idx} too large to derive a HEALPix depth (≤ 29 supported)",
                 ));
             }
+        }
+        if let Some(depth) = depth {
+            if depth > 12 || max_idx >= (12u64 << (2 * depth)) {
+                return Err("source depth must be <=12 and contain every input shard".into());
+            }
+            source_depth = depth;
         }
         if bundle_depth < source_depth {
             return Err(format!(
@@ -551,6 +641,9 @@ impl BycellExcerptSource {
         };
 
         Ok(Self {
+            release: GaiaRelease::Dr3,
+            models: gaia_release::Models::new(),
+            retained: std::sync::Arc::new(std::sync::Mutex::new(AstrometryModels::default())),
             cell_files,
             cell_count,
             source_depth,
@@ -649,28 +742,48 @@ impl BycellExcerptSource {
             return Ok(hit);
         }
 
-        let catalog = Dr3Catalog::from_csv_file(path, self.mag_limit)
-            .map_err(|e| std::io::Error::other(format!("{}: load failed: {e}", path.display())))?;
-        let entries = catalog.0.brighter_than_ref(f64::INFINITY);
+        let entries = gaia_release::read(path, self.release, self.mag_limit, &self.models)
+            .map_err(std::io::Error::other)?;
+        {
+            let mut retained = self.retained.lock().unwrap();
+            for entry in &entries {
+                if let Some((origin, model)) = &entry.model {
+                    retained.sources.insert(
+                        entry.core.source_id,
+                        SourceModel {
+                            origin: origin.clone(),
+                            model_source_id: model.source_id,
+                            solution_type: model.solution_type.clone(),
+                            reference_flux_g: model.reference_flux_g,
+                            astrometry: model.astrometry.clone(),
+                        },
+                    );
+                }
+            }
+        }
 
         let mut partitions: HashMap<u32, Vec<CellStar>> = HashMap::new();
         if self.bundle_depth == self.source_depth {
             // Identity case: everything in one bucket keyed by source_cell.
             let mut bucket = Vec::with_capacity(entries.len());
-            for entry in entries {
+            for entry in &entries {
                 if !entry.core.phot_g_mean_mag.is_finite() {
                     continue;
                 }
-                bucket.push(entry_to_cell_star(entry));
+                bucket.push(core_to_cell_star(
+                    &entry.core,
+                    entry.radial_velocity,
+                    entry.ruwe,
+                ));
             }
             partitions.insert(source_cell, bucket);
         } else {
             // Re-hash each entry at bundle_depth and bin.
-            for entry in entries {
+            for entry in &entries {
                 if !entry.core.phot_g_mean_mag.is_finite() {
                     continue;
                 }
-                let star = entry_to_cell_star(entry);
+                let star = core_to_cell_star(&entry.core, entry.radial_velocity, entry.ruwe);
                 let bundle_cell =
                     cdshealpix::nested::hash(self.bundle_depth, star.ra_rad, star.dec_rad) as u32;
                 partitions.entry(bundle_cell).or_default().push(star);
@@ -738,17 +851,16 @@ impl CellStarSource for BycellExcerptSource {
 
 /// Convert one `Dr3Entry` row to the [`CellStar`] tuple consumed by the
 /// cell-driven builder.
-pub fn entry_to_cell_star(entry: &Dr3Entry) -> CellStar {
-    let core = &entry.core;
+pub(crate) fn core_to_cell_star(
+    core: &GaiaCore,
+    radial_velocity: Option<f64>,
+    ruwe: Option<f32>,
+) -> CellStar {
     let ra_rad = core.ra.to_radians();
     let dec_rad = core.dec.to_radians();
     let mag = core.phot_g_mean_mag;
 
-    let radial_velocity = entry
-        .radial_velocity
-        .as_ref()
-        .and_then(|rv| rv.radial_velocity)
-        .unwrap_or(f64::NAN);
+    let radial_velocity = radial_velocity.unwrap_or(f64::NAN);
 
     let pmra = core.pmra.unwrap_or(f64::NAN);
     let pmdec = core.pmdec.unwrap_or(f64::NAN);
@@ -757,7 +869,7 @@ pub fn entry_to_cell_star(entry: &Dr3Entry) -> CellStar {
     let pmdec_err = core.pmdec_error.unwrap_or(f32::NAN);
     let parallax_err = core.parallax_error.unwrap_or(f32::NAN);
     let ra_dec_corr = core.ra_dec_corr.unwrap_or(f32::NAN);
-    let ruwe = entry.ipd.ruwe.unwrap_or(f32::NAN);
+    let ruwe = ruwe.unwrap_or(f32::NAN);
 
     let mut flags: u32 = 0;
     if !pmra.is_nan() && !pmdec.is_nan() {

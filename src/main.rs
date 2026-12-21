@@ -27,6 +27,13 @@ struct Cli {
 enum Commands {
     /// Solve a PNG image against prebuilt star indexes.
     Solve {
+        /// Observation epoch as a Julian TCB year; required for retained DR4 models.
+        #[arg(long)]
+        obs_epoch: Option<f64>,
+        /// JSON map of Gaia source IDs to calibrated G-band flux/reference-flux.
+        #[arg(long, requires = "obs_epoch")]
+        flux_ratios: Option<PathBuf>,
+
         /// Path to the image file (PNG, JPEG, etc.)
         image: PathBuf,
 
@@ -393,6 +400,8 @@ fn print_solve_stats(stats: &SolveStats) {
 
 #[allow(clippy::too_many_arguments)]
 fn cmd_solve(
+    obs_epoch: Option<f64>,
+    flux_ratios_path: Option<&Path>,
     image_path: &Path,
     output_path: Option<&Path>,
     index_paths: &[PathBuf],
@@ -423,12 +432,31 @@ fn cmd_solve(
     let (h, w) = array.dim();
     eprintln!("Loaded image: {w} x {h} pixels");
 
+    let flux_ratios: std::collections::BTreeMap<u64, f64> = flux_ratios_path
+        .map(|p| {
+            std::fs::File::open(p)
+                .map_err(std::io::Error::other)
+                .and_then(|f| serde_json::from_reader(f).map_err(std::io::Error::other))
+                .unwrap_or_else(|e| {
+                    eprintln!("Cannot read flux ratios: {e}");
+                    process::exit(2)
+                })
+        })
+        .unwrap_or_default();
     let indexes: Vec<Index> = index_paths
         .iter()
         .map(|p| {
-            Index::load(p).unwrap_or_else(|e| {
-                eprintln!("Failed to load index {}: {e}", p.display());
-                process::exit(1);
+            let loaded = match obs_epoch {
+                Some(epoch) => zodiacal::astrometry::load_index_at(p, epoch, &flux_ratios),
+                None if p.with_extension("zdcl.nss.json").exists() => Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "DR4 astrometry sidecar requires --obs-epoch",
+                )),
+                None => Index::load(p),
+            };
+            loaded.unwrap_or_else(|e| {
+                eprintln!("Failed to load {}: {e}", p.display());
+                process::exit(2)
             })
         })
         .collect();
@@ -522,6 +550,10 @@ fn cmd_batch_solve(
     let indexes: Vec<Index> = index_paths
         .iter()
         .map(|p| {
+            if p.with_extension("zdcl.nss.json").exists() {
+                eprintln!("Nonlinear astrometry requires an observation epoch: use solve --obs-epoch for each image instead of batch-solve");
+                process::exit(1);
+            }
             Index::load(p).unwrap_or_else(|e| {
                 eprintln!("Failed to load index {}: {e}", p.display());
                 process::exit(1);
@@ -1352,6 +1384,8 @@ fn main() {
 
     match &cli.command {
         Commands::Solve {
+            obs_epoch,
+            flux_ratios,
             image,
             output,
             index,
@@ -1366,6 +1400,8 @@ fn main() {
             let sr = scale_range.as_ref().map(|s| parse_scale_range(s));
             let dur = timeout.map(Duration::from_secs_f64);
             cmd_solve(
+                *obs_epoch,
+                flux_ratios.as_deref(),
                 image,
                 output.as_deref(),
                 index,
