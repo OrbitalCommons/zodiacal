@@ -107,6 +107,9 @@ pub struct BuildMetadata {
 /// Description of the input data source the build consumed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BuildSource {
+    /// Catalog and position epochs; absent manifests retain per-record epochs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub astrometry: Option<crate::epoch::IndexAstrometry>,
     /// Source-kind tag, e.g. `"starfield-datasources-bycell"`.
     pub kind: String,
     /// Catalog release identifier, e.g. `"Dr3"`.
@@ -176,6 +179,9 @@ impl BundleManifest {
     /// the partial file is removed before this function returns the
     /// error so the on-disk tree stays clean.
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(astrometry) = &self.build_metadata.source.astrometry {
+            astrometry.validate()?;
+        }
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -241,6 +247,9 @@ impl BundleManifest {
             )
         })?;
 
+        if let Some(astrometry) = &m.build_metadata.source.astrometry {
+            astrometry.validate()?;
+        }
         if m.format != FORMAT_MAGIC {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -333,6 +342,7 @@ mod tests {
                 build_started_utc: started,
                 build_finished_utc: finished,
                 source: BuildSource {
+                    astrometry: None,
                     kind: "starfield-datasources-bycell".to_string(),
                     release: "Dr3".to_string(),
                     path: "/cache/dr3-mag20-bycell".to_string(),

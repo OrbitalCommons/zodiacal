@@ -1,5 +1,4 @@
 //! Repartition native catalog partitions into disk-backed HEALPix cells.
-use crate::build_from_excerpt_series::core_to_cell_star;
 use crate::gaia_release::{self, GaiaRelease, Models};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,6 +10,7 @@ use zodiacal::index::cell_builder::{CellStar, CellStarSource};
 pub struct NativeCatalog {
     chunks: BTreeMap<u32, Vec<PathBuf>>,
     pub retained: Arc<Mutex<AstrometryModels>>,
+    pub counts: zodiacal::epoch::PropagationCounts,
 }
 impl NativeCatalog {
     pub fn prepare(
@@ -20,6 +20,7 @@ impl NativeCatalog {
         depth: u8,
         mag_limit: f64,
         models: &Models,
+        astrometry: &gaia_release::BuildAstrometry,
     ) -> Result<Self, String> {
         if depth > 14 {
             return Err("native catalog cell depth must be <= 14 (u32 cell ids)".into());
@@ -31,10 +32,11 @@ impl NativeCatalog {
         }
         let mut chunks: BTreeMap<u32, Vec<PathBuf>> = BTreeMap::new();
         let mut retained = AstrometryModels::default();
+        let mut counts = zodiacal::epoch::PropagationCounts::default();
         for (partition, file) in files.iter().enumerate() {
             let mut cells: BTreeMap<u32, Vec<GaiaRecord>> = BTreeMap::new();
             for row in gaia_release::read(file, release, mag_limit, models)? {
-                let star = core_to_cell_star(&row.core, row.radial_velocity, row.ruwe);
+                let star = gaia_release::prepare_row(&row, astrometry)?;
                 if !star.ra_rad.is_finite()
                     || !star.dec_rad.is_finite()
                     || !(0.0..std::f64::consts::TAU).contains(&star.ra_rad)
@@ -45,7 +47,10 @@ impl NativeCatalog {
                         star.catalog_id
                     ));
                 }
-                if let Some((origin, model)) = row.model {
+                counts.observe(&star.gaia);
+                if star.gaia.flags & zodiacal::epoch::FLAG_NSS_FALLBACK == 0
+                    && let Some((origin, model)) = row.model
+                {
                     retained.sources.insert(
                         star.catalog_id,
                         SourceModel {
@@ -71,6 +76,7 @@ impl NativeCatalog {
         Ok(Self {
             chunks,
             retained: Arc::new(Mutex::new(retained)),
+            counts,
         })
     }
 }
@@ -126,7 +132,8 @@ mod tests {
         )
         .unwrap();
         let output = tmp.path().join("dr4");
-        run(&BuildFromExcerptSeriesConfig {
+        let cfg = BuildFromExcerptSeriesConfig {
+            astrometry: Default::default(),
             native_partitions: true,
             source_depth: None,
             release: GaiaRelease::Dr4,
@@ -147,8 +154,8 @@ mod tests {
             threads: None,
             prune_work_dir: false,
             manifest_save_interval_secs: 0,
-        })
-        .unwrap();
+        };
+        run(&cfg).unwrap();
         let bundle = ZdclBundle::open(tmp.path().join("dr4.zdcl.bundle")).unwrap();
         let region = SkyRegion::from_degrees(
             Equatorial::new(44.0_f64.to_radians(), 10.0_f64.to_radians()),
@@ -170,6 +177,214 @@ mod tests {
                 record.source_id
             );
         }
+
+        let mut evolved = cfg;
+        evolved.work_dir = tmp.path().join("work-2030");
+        evolved.output_prefix = tmp.path().join("dr4-2030");
+        evolved.astrometry.epoch = Some(zodiacal::epoch::EpochOptions::new(2030.0, 100.0).unwrap());
+        run(&evolved).unwrap();
+        let future = ZdclBundle::open(tmp.path().join("dr4-2030.zdcl.bundle")).unwrap();
+        let data = future.load_region(&region).unwrap();
+        assert_eq!(data.gaia_records.len(), 8);
+        assert!(data.gaia_records.iter().all(|r| r.ref_epoch == 2030.0));
+        let provenance = future
+            .manifest()
+            .build_metadata
+            .source
+            .astrometry
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (provenance.catalog_epoch, provenance.position_epoch),
+            (2017.5, 2030.0)
+        );
+        assert_eq!(
+            data.fragments[0]
+                .metadata
+                .as_ref()
+                .unwrap()
+                .position_epoch(),
+            2030.0
+        );
+    }
+
+    #[test]
+    fn epoch_propagation_precedes_cell_assignment() {
+        use starfield::catalogs::gaia::{Dr3, common::traits::GaiaRelease as _};
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("input");
+        std::fs::create_dir(&input).unwrap();
+        let schema = Dr3::arrow_schema();
+        let header = schema
+            .fields()
+            .iter()
+            .map(|f| f.name().as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let values = schema
+            .fields()
+            .iter()
+            .map(|f| match f.name().as_str() {
+                "source_id" | "solution_id" => "1",
+                "ref_epoch" => "2016.0",
+                "ra" => "44.999",
+                "dec" => "0",
+                "pmra" => "10000",
+                "pmdec" => "0",
+                "phot_g_mean_mag" => "10",
+                _ if !f.is_nullable() => "0",
+                _ => "",
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        std::fs::write(input.join("star.csv"), format!("{header}\n{values}\n")).unwrap();
+        let original_cell = cdshealpix::nested::hash(5, 44.999_f64.to_radians(), 0.0) as u32;
+        let settings = gaia_release::BuildAstrometry {
+            epoch: Some(zodiacal::epoch::EpochOptions::new(2030.0, 100.0).unwrap()),
+            ..Default::default()
+        };
+        let source = NativeCatalog::prepare(
+            &input,
+            &tmp.path().join("scratch"),
+            GaiaRelease::Dr3,
+            5,
+            22.0,
+            &Models::new(),
+            &settings,
+        )
+        .unwrap();
+        assert_eq!(source.chunks.len(), 1);
+        let (&cell, _) = source.chunks.first_key_value().unwrap();
+        assert_ne!(cell, original_cell);
+        let stars = source.stars_in_cell(cell).unwrap();
+        assert_eq!(stars.len(), 1);
+        assert_eq!(stars[0].gaia.ref_epoch, 2030.0);
+        assert_eq!(
+            cdshealpix::nested::hash(5, stars[0].ra_rad, stars[0].dec_rad) as u32,
+            cell
+        );
+        assert!(source.stars_in_cell(original_cell).unwrap().is_empty());
+    }
+
+    #[test]
+    fn pathological_row_builds_and_persists_fallback_counts() {
+        use starfield::catalogs::gaia::{Dr3, common::traits::GaiaRelease as _};
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("input");
+        std::fs::create_dir(&input).unwrap();
+        let schema = Dr3::arrow_schema();
+        let mut csv = schema
+            .fields()
+            .iter()
+            .map(|f| f.name().as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+            + "\n";
+        for i in 0..8 {
+            let values = schema
+                .fields()
+                .iter()
+                .map(|f| match f.name().as_str() {
+                    "source_id" => (i + 1).to_string(),
+                    "solution_id" => "1".into(),
+                    "ref_epoch" => "2016.0".into(),
+                    "ra" => format!("{}", 44.0 + 0.01 * i as f64),
+                    "dec" => format!("{}", 4.0 + 0.007 * ((i * i + 3) % 9) as f64),
+                    "pmra" => "10".into(),
+                    "pmdec" => "0".into(),
+                    "parallax" => if i == 0 { "0.0002" } else { "5.0" }.into(),
+                    "phot_g_mean_mag" => "10".into(),
+                    _ if !f.is_nullable() => "0".into(),
+                    _ => String::new(),
+                })
+                .collect::<Vec<String>>()
+                .join(",");
+            csv.push_str(&values);
+            csv.push('\n');
+        }
+        let csv_path = input.join("stars.csv");
+        std::fs::write(&csv_path, &csv).unwrap();
+        let settings = gaia_release::BuildAstrometry {
+            epoch: Some(zodiacal::epoch::EpochOptions::new(2030.0, 100.0).unwrap()),
+            ..Default::default()
+        };
+        run(&BuildFromExcerptSeriesConfig {
+            astrometry: settings.clone(),
+            native_partitions: true,
+            source_depth: None,
+            release: GaiaRelease::Dr3,
+            nss_dir: None,
+            excerpt_dir: Some(input.clone()),
+            work_dir: tmp.path().join("work"),
+            output_prefix: tmp.path().join("bundle"),
+            output_format: OutputFormat::Dir,
+            mag_limit: 16.0,
+            max_stars_per_cell: 100,
+            cell_depth: 0,
+            bands: 1,
+            scale_lower_arcsec: 1.0,
+            scale_upper_arcsec: 100000.0,
+            quads_per_cell: 1000,
+            max_reuse: 100,
+            experiment: "pathological row".into(),
+            threads: None,
+            prune_work_dir: false,
+            manifest_save_interval_secs: 0,
+        })
+        .unwrap();
+        let bundle = ZdclBundle::open(tmp.path().join("bundle.zdcl.bundle")).unwrap();
+        let counts = bundle
+            .manifest()
+            .build_metadata
+            .source
+            .astrometry
+            .as_ref()
+            .unwrap()
+            .propagation
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (
+                counts.sources,
+                counts.space_motion_fallback,
+                counts.angular_only
+            ),
+            (8, 1, 1)
+        );
+        assert_ne!(
+            bundle.gaia_get(1, None).unwrap().unwrap().flags
+                & zodiacal::epoch::FLAG_SPACE_MOTION_FALLBACK,
+            0
+        );
+        crate::build_from_shards::run(&crate::build_from_shards::BuildFromShardsConfig {
+            astrometry: settings,
+            release: GaiaRelease::Dr3,
+            nss_dir: None,
+            shards_dir: Some(input.clone()),
+            output_prefix: tmp.path().join("resident"),
+            mag_limit: 16.0,
+            scale_lower_arcsec: 1.0,
+            scale_upper_arcsec: 100000.0,
+            max_quads: 1000,
+            cell_depth: 0,
+            threads: None,
+        })
+        .unwrap();
+        let file =
+            zodiacal::index::source::ZdclFile::open(&tmp.path().join("resident.zdcl")).unwrap();
+        let metadata = zodiacal::index::source::IndexSource::metadata(&file).unwrap();
+        assert_eq!(
+            metadata
+                .astrometry
+                .as_ref()
+                .unwrap()
+                .propagation
+                .as_ref()
+                .unwrap(),
+            counts
+        );
+        std::fs::write(&csv_path, csv.replace("2016.0", "2015.5")).unwrap();
+        assert!(gaia_release::read(&csv_path, GaiaRelease::Dr3, 16.0, &Models::new()).is_err());
     }
 
     #[test]
@@ -189,6 +404,7 @@ mod tests {
             0,
             22.0,
             &Models::new(),
+            &gaia_release::BuildAstrometry::default(),
         )
         .unwrap();
         assert!(

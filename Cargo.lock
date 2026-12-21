@@ -3038,6 +3038,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sofars"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d22c969bc4a6b2f5049b8dec2ead6e608b7edd62f0d8e709a1846680a294ae7a"
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4268,6 +4274,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "sofars",
  "starfield",
  "tempfile",
  "wasm-bindgen-test",

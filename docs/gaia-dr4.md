@@ -43,8 +43,9 @@ zodiacal solve frame.fits --index /indexes/dr4.zdcl \
 Epochs are Julian TCB years. The optional JSON maps consolidated source IDs
 to calibrated G-band flux/reference-flux ratios, for example
 {"123456789": 1.08}. Raw detector counts are not those ratios.
-A VIM source without its flux ratio returns an error, including at the
-reference epoch. Some published DR4 VIM reference fluxes are absent; the
+The model-aware solve API returns an error for VIM without its flux ratio,
+including at the reference epoch. Target-epoch construction instead records a
+flagged, counted linear fallback for an individual model-evaluation failure. Some published DR4 VIM reference fluxes are absent; the
 code does not invent them.
 
 For bundle building, native ESA partitions can be assigned to HEALPix cells
@@ -83,6 +84,9 @@ codes and clears proper motion in the prepared fragment, preventing a second
 propagation in solving or refitting. Keep the original catalog/model inputs
 for another epoch. Region selection happens before propagation; allow enough
 loading-region padding for the expected motion.
+
+For target-epoch index construction, uncertainty assumptions, epoch metadata,
+and the independent high-PM solve comparison, see [index epochs](index-epochs.md).
 
 ## Model coverage and limits
 

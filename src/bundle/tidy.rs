@@ -803,6 +803,7 @@ mod tests {
                 build_started_utc: "2026-05-05T00:00:00Z".parse::<DateTime<Utc>>().unwrap(),
                 build_finished_utc: "2026-05-05T01:00:00Z".parse::<DateTime<Utc>>().unwrap(),
                 source: super::super::manifest::BuildSource {
+                    astrometry: None,
                     kind: "test-fixture".to_string(),
                     release: "test".to_string(),
                     path: "/tmp/fixture".to_string(),
@@ -1133,6 +1134,7 @@ mod tests {
                 build_started_utc: "2026-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap(),
                 build_finished_utc: "2026-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap(),
                 source: super::super::manifest::BuildSource {
+                    astrometry: None,
                     kind: "k".into(),
                     release: "r".into(),
                     path: "p".into(),

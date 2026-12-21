@@ -162,6 +162,7 @@ impl ZdclFile {
                 cursor += meta_len;
                 let m: IndexMetadata = serde_json::from_slice(bytes)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                m.validate_astrometry()?;
                 Some(m)
             } else {
                 None
@@ -233,6 +234,7 @@ impl ZdclFile {
             cursor += meta_len;
             let m: IndexMetadata = serde_json::from_slice(bytes)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            m.validate_astrometry()?;
             Some(m)
         } else {
             None
@@ -395,7 +397,12 @@ impl ZdclFile {
         let ra = f64::from_le_bytes(self.mmap[off + 8..off + 16].try_into().unwrap());
         let dec = f64::from_le_bytes(self.mmap[off + 16..off + 24].try_into().unwrap());
         let mag = f64::from_le_bytes(self.mmap[off + 24..off + 32].try_into().unwrap());
-        Ok(IndexStar::without_pm(catalog_id, ra, dec, mag))
+        let mut star = IndexStar::without_pm(catalog_id, ra, dec, mag);
+        star.ref_epoch = self
+            .metadata
+            .as_ref()
+            .map_or(2016.0, IndexMetadata::position_epoch);
+        Ok(star)
     }
 
     fn read_quad(&self, idx: usize) -> io::Result<Quad> {
@@ -773,6 +780,7 @@ mod tests {
             scale_lower: 0.001,
             scale_upper: 0.05,
             metadata: Some(IndexMetadata {
+                astrometry: None,
                 scale_lower_arcsec: 60.0,
                 scale_upper_arcsec: 600.0,
                 n_stars: n,

@@ -381,6 +381,21 @@ fn parse_scale_range(s: &str) -> (f64, f64) {
 }
 
 fn print_solve_stats(stats: &SolveStats) {
+    for epoch in stats.index_epochs.iter().filter(|e| e.stale) {
+        eprintln!(
+            "Index {} positions at J{:.3}, observation J{:.3}: {:.1} year separation{}",
+            epoch.index,
+            epoch.position_epoch,
+            epoch.observation_epoch,
+            epoch.delta_years.abs(),
+            if epoch.assumed_legacy {
+                " (catalog epoch inferred)"
+            } else {
+                ""
+            }
+        );
+    }
+
     eprintln!(
         "Stats: verified={}, accepted={}",
         stats.n_verified,
@@ -447,7 +462,18 @@ fn cmd_solve(
         .iter()
         .map(|p| {
             let loaded = match obs_epoch {
-                Some(epoch) => zodiacal::astrometry::load_index_at(p, epoch, &flux_ratios),
+                Some(epoch) => {
+                    // Report the stored epoch before optional model preparation
+                    // updates the in-memory geometry to the observation epoch.
+                    if let Ok(source) = zodiacal::index::source::ZdclFile::open(p) {
+                        let stored_epoch = zodiacal::index::source::IndexSource::metadata(&source)
+                            .map_or(2016.0, IndexMetadata::position_epoch);
+                        if (epoch - stored_epoch).abs() > 5.0 {
+                            eprintln!("{}: stored positions J{stored_epoch:.3}, observation J{epoch:.3}; preparing a distant epoch", p.display());
+                        }
+                    }
+                    zodiacal::astrometry::load_index_at(p, epoch, &flux_ratios)
+                },
                 None if p.with_extension("zdcl.nss.json").exists() => Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     "DR4 astrometry sidecar requires --obs-epoch",
@@ -469,6 +495,7 @@ fn cmd_solve(
         ..ExtractionConfig::default()
     };
     let solver_config = SolverConfig {
+        obs_epoch,
         scale_range,
         code_tolerance,
         timeout,
@@ -826,6 +853,7 @@ fn cmd_build_index(catalog_path: &Path, output_path: &Path, config: &CatalogBuil
         Some((min, max))
     };
     index.metadata = Some(IndexMetadata {
+        astrometry: None,
         scale_lower_arcsec: config.scale_lower.to_degrees() * 3600.0,
         scale_upper_arcsec: config.scale_upper.to_degrees() * 3600.0,
         n_stars: index.stars.len(),
@@ -968,6 +996,7 @@ fn cmd_build_index_series(
             Some((min, max))
         };
         index.metadata = Some(IndexMetadata {
+            astrometry: None,
             scale_lower_arcsec: *lo,
             scale_upper_arcsec: *hi,
             n_stars: index.stars.len(),

@@ -20,8 +20,8 @@ use std::time::Instant;
 
 use crate::gaia_release::{self, GaiaRelease};
 use rayon::prelude::*;
+use starfield::catalogs::gaia::Dr3;
 use starfield::catalogs::gaia::download::Downloader;
-use starfield::catalogs::gaia::{Dr3, GaiaCore};
 use zodiacal::astrometry::{AstrometryModels, SourceModel};
 
 use zodiacal::index::builder::{IndexBuilderConfig, build_index};
@@ -45,39 +45,20 @@ pub type ShardRow = (IndexStarTuple, SidecarRecord);
 /// passed through; `NaN` for unpublished optional sigmas.
 #[cfg(test)]
 pub fn entry_to_records(entry: &starfield::catalogs::gaia::Dr3Entry) -> ShardRow {
-    core_to_records(
-        &entry.core,
-        entry
+    let row = gaia_release::GaiaRow {
+        core: entry.core.clone(),
+        radial_velocity: entry
             .radial_velocity
             .as_ref()
             .and_then(|rv| rv.radial_velocity),
-    )
-}
-fn core_to_records(core: &GaiaCore, radial_velocity: Option<f64>) -> ShardRow {
-    let ra_rad = core.ra.to_radians();
-    let dec_rad = core.dec.to_radians();
-    let mag = core.phot_g_mean_mag;
-
-    let radial_velocity = radial_velocity.unwrap_or(f64::NAN);
-
-    let record = SidecarRecord {
-        source_id: core.source_id,
-        ref_epoch: core.ref_epoch,
-        ra: core.ra,
-        dec: core.dec,
-        pmra: core.pmra.unwrap_or(f64::NAN),
-        pmdec: core.pmdec.unwrap_or(f64::NAN),
-        parallax: core.parallax.unwrap_or(f64::NAN),
-        radial_velocity,
-        sigma_ra: core.ra_error,
-        sigma_dec: core.dec_error,
-        sigma_pmra: core.pmra_error.unwrap_or(f32::NAN),
-        sigma_pmdec: core.pmdec_error.unwrap_or(f32::NAN),
-        sigma_parallax: core.parallax_error.unwrap_or(f32::NAN),
-        flags: 0,
+        ruwe: entry.ipd.ruwe,
+        model: None,
     };
-
-    ((core.source_id, ra_rad, dec_rad, mag), record)
+    let star = gaia_release::prepare_row(&row, &Default::default()).unwrap();
+    (
+        (star.catalog_id, star.ra_rad, star.dec_rad, star.mag),
+        zodiacal::index::cell_builder::sidecar_from_gaia(&star.gaia),
+    )
 }
 
 /// Read a release-typed shard and retain its nonlinear models.
@@ -87,12 +68,18 @@ fn read_shard(
     release: GaiaRelease,
     models: &gaia_release::Models,
     retained: &Mutex<AstrometryModels>,
+    astrometry: &gaia_release::BuildAstrometry,
+    counts: &Mutex<zodiacal::epoch::PropagationCounts>,
 ) -> Result<Vec<ShardRow>, String> {
     let entries = gaia_release::read(path, release, mag_limit, models)?;
     let mut retained = retained.lock().unwrap();
     let mut out = Vec::with_capacity(entries.len());
     for entry in entries {
-        if let Some((origin, model)) = entry.model {
+        let star = gaia_release::prepare_row(&entry, astrometry)?;
+        counts.lock().unwrap().observe(&star.gaia);
+        if star.gaia.flags & zodiacal::epoch::FLAG_NSS_FALLBACK == 0
+            && let Some((origin, model)) = entry.model
+        {
             retained.sources.insert(
                 entry.core.source_id,
                 SourceModel {
@@ -104,7 +91,10 @@ fn read_shard(
                 },
             );
         }
-        out.push(core_to_records(&entry.core, entry.radial_velocity));
+        out.push((
+            (star.catalog_id, star.ra_rad, star.dec_rad, star.mag),
+            zodiacal::index::cell_builder::sidecar_from_gaia(&star.gaia),
+        ));
     }
     Ok(out)
 }
@@ -114,6 +104,7 @@ fn read_shard(
 /// `shards_dir = None` tells the tool to use the shard set cached by
 /// `starfield-gaia` (i.e. files under `~/.cache/starfield/gaia/dr3/`).
 pub struct BuildFromShardsConfig {
+    pub astrometry: gaia_release::BuildAstrometry,
     pub release: GaiaRelease,
     pub nss_dir: Option<PathBuf>,
     pub shards_dir: Option<PathBuf>,
@@ -151,6 +142,7 @@ pub fn run(cfg: &BuildFromShardsConfig) -> Result<(), String> {
     }
     let models = gaia_release::models(cfg.nss_dir.as_deref())?;
     let retained = Mutex::new(AstrometryModels::default());
+    let counts = Mutex::new(zodiacal::epoch::PropagationCounts::default());
     let t0 = Instant::now();
 
     // Resolve shards. If --shards-dir is provided, scan that directory.
@@ -199,7 +191,15 @@ pub fn run(cfg: &BuildFromShardsConfig) -> Result<(), String> {
         if any_error.lock().unwrap().is_some() {
             return;
         }
-        match read_shard(path, cfg.mag_limit, cfg.release, &models, &retained) {
+        match read_shard(
+            path,
+            cfg.mag_limit,
+            cfg.release,
+            &models,
+            &retained,
+            &cfg.astrometry,
+            &counts,
+        ) {
             Ok(rows) => {
                 let n = rows.len();
                 let mut tuples = star_tuples.lock().unwrap();
@@ -263,7 +263,30 @@ pub fn run(cfg: &BuildFromShardsConfig) -> Result<(), String> {
         cfg.scale_lower_arcsec, cfg.scale_upper_arcsec, max_quads,
     );
 
-    let index = build_index(&star_tuples, &builder_cfg);
+    let mut index = build_index(&star_tuples, &builder_cfg);
+    let mut astrometry =
+        zodiacal::epoch::IndexAstrometry::gaia(cfg.release.label(), cfg.astrometry.epoch)
+            .map_err(|e| e.to_string())?;
+    if cfg.astrometry.epoch.is_some() {
+        let counts = counts.into_inner().unwrap();
+        eprintln!(
+            "Propagation: {}",
+            serde_json::to_string(&counts).map_err(|e| e.to_string())?
+        );
+        astrometry.propagation = Some(counts);
+    }
+    for star in &mut index.stars {
+        star.ref_epoch = astrometry.position_epoch;
+    }
+    index.metadata = Some(zodiacal::index::IndexMetadata {
+        astrometry: Some(astrometry),
+        n_stars: index.stars.len(),
+        n_quads: index.quads.len(),
+        scale_lower_arcsec: cfg.scale_lower_arcsec,
+        scale_upper_arcsec: cfg.scale_upper_arcsec,
+        catalog_path: cfg.shards_dir.as_ref().map(|p| p.display().to_string()),
+        ..Default::default()
+    });
     drop(star_tuples);
     let build_elapsed = t0.elapsed() - read_elapsed;
     eprintln!(
@@ -420,6 +443,7 @@ mod tests {
     #[test]
     fn run_rejects_excessive_mag_limit() {
         let cfg = BuildFromShardsConfig {
+            astrometry: Default::default(),
             release: GaiaRelease::Dr3,
             nss_dir: None,
             shards_dir: Some(PathBuf::from("/nonexistent")),
@@ -438,6 +462,7 @@ mod tests {
     #[test]
     fn run_rejects_inverted_scale_range() {
         let cfg = BuildFromShardsConfig {
+            astrometry: Default::default(),
             release: GaiaRelease::Dr3,
             nss_dir: None,
             shards_dir: Some(PathBuf::from("/nonexistent")),

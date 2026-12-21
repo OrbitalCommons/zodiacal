@@ -153,9 +153,24 @@ pub struct Solution {
     pub quad_match: QuadMatch,
 }
 
+/// Epoch diagnostic for one input index. Missing metadata on legacy files
+/// means J2016.0; per-star epochs are authoritative when available.
+#[derive(Debug, Clone)]
+pub struct IndexEpochDiagnostic {
+    pub index: usize,
+    pub position_epoch: f64,
+    pub observation_epoch: f64,
+    pub delta_years: f64,
+    pub assumed_legacy: bool,
+    pub stale: bool,
+}
+
 /// Statistics collected during a solve attempt.
 #[derive(Debug, Clone)]
 pub struct SolveStats {
+    /// Stored-position epochs relative to the requested observation epoch.
+    /// Differences greater than five Julian years are marked stale, not rejected.
+    pub index_epochs: Vec<IndexEpochDiagnostic>,
     /// Total number of WCS candidates that passed cheap filters and reached verification.
     pub n_verified: usize,
     /// Best rejected candidate: (log_odds, n_matched). None if no rejections.
@@ -457,7 +472,30 @@ fn solve_validated(
     config: &SolverConfig,
     mut on_progress: impl FnMut(&SolveStats),
 ) -> SolveReport {
+    let index_epochs = config.obs_epoch.map_or_else(Vec::new, |observation_epoch| {
+        indexes
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let explicit = value.metadata.as_ref().and_then(|m| m.astrometry.as_ref());
+                let position_epoch = explicit.map_or_else(
+                    || value.stars.first().map_or(2016.0, |s| s.ref_epoch),
+                    |a| a.position_epoch,
+                );
+                let delta_years = observation_epoch - position_epoch;
+                IndexEpochDiagnostic {
+                    index,
+                    position_epoch,
+                    observation_epoch,
+                    delta_years,
+                    assumed_legacy: explicit.is_none(),
+                    stale: delta_years.abs() > 5.0,
+                }
+            })
+            .collect()
+    });
     let mut stats = SolveStats {
+        index_epochs,
         n_verified: 0,
         best_rejected: None,
         best_rejected_wcs: None,

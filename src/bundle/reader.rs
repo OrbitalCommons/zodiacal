@@ -199,6 +199,9 @@ impl ZdclBundle {
         };
 
         let manifest = load_manifest_from_accessor(accessor.as_ref())?;
+        if let Some(astrometry) = &manifest.build_metadata.source.astrometry {
+            astrometry.validate()?;
+        }
         let populated_cells = enumerate_populated_cells(accessor.as_ref(), manifest.cell_depth)?;
 
         Ok(Self {
@@ -341,12 +344,24 @@ impl ZdclBundle {
 
         let fragments: Vec<IndexFragment> = (0..n_bands)
             .map(|k| IndexFragment {
+                metadata: Some(crate::index::IndexMetadata {
+                    astrometry: self.manifest.build_metadata.source.astrometry.clone(),
+                    scale_lower_arcsec: scale_ranges[k].0.to_degrees() * 3600.0,
+                    scale_upper_arcsec: scale_ranges[k].1.to_degrees() * 3600.0,
+                    n_stars: stars.len(),
+                    n_quads: per_band_quads[k].len(),
+                    max_stars_per_cell: self.manifest.gaia.max_stars_per_cell as usize,
+                    uniformize_depth: self.manifest.cell_depth,
+                    quad_depth: self.manifest.cell_depth,
+                    max_reuse: self.manifest.bands[k].max_reuse as usize,
+                    band_index: Some(k),
+                    ..Default::default()
+                }),
                 stars: stars.clone(),
                 quads: std::mem::take(&mut per_band_quads[k]),
                 codes: std::mem::take(&mut per_band_codes[k]),
                 scale_lower: scale_ranges[k].0,
                 scale_upper: scale_ranges[k].1,
-                metadata: None,
             })
             .collect();
 
@@ -918,6 +933,7 @@ mod tests {
                 build_started_utc: "2026-05-05T00:00:00Z".parse::<DateTime<Utc>>().unwrap(),
                 build_finished_utc: "2026-05-05T01:00:00Z".parse::<DateTime<Utc>>().unwrap(),
                 source: BuildSource {
+                    astrometry: None,
                     kind: "test-fixture".into(),
                     release: "test".into(),
                     path: "/tmp/fixture".into(),

@@ -56,8 +56,11 @@ impl IndexStar {
 }
 
 /// Build metadata stored in a v2 index file.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct IndexMetadata {
+    /// Catalog and stored-position epochs. Absent legacy indexes use J2016.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub astrometry: Option<crate::epoch::IndexAstrometry>,
     pub scale_lower_arcsec: f64,
     pub scale_upper_arcsec: f64,
     pub n_stars: usize,
@@ -76,6 +79,20 @@ pub struct IndexMetadata {
     pub scale_factor: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mag_range: Option<(f64, f64)>,
+}
+
+impl IndexMetadata {
+    pub fn position_epoch(&self) -> f64 {
+        self.astrometry
+            .as_ref()
+            .map_or(2016.0, |a| a.position_epoch)
+    }
+    pub(crate) fn validate_astrometry(&self) -> std::io::Result<()> {
+        if let Some(a) = &self.astrometry {
+            a.validate()?;
+        }
+        Ok(())
+    }
 }
 
 /// A complete index: stars + quads + KD-trees for fast search.

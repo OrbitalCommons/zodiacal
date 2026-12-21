@@ -47,6 +47,9 @@ fn read_f64(r: &mut impl Read) -> io::Result<f64> {
 
 impl Index {
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(metadata) = &self.metadata {
+            metadata.validate_astrometry()?;
+        }
         let file = File::create(path)?;
         let mut w = BufWriter::new(file);
 
@@ -108,6 +111,9 @@ impl Index {
     ///
     /// Use [`super::source::DEFAULT_CELL_DEPTH`] for the standard depth.
     pub fn save_v3(&self, path: &Path, cell_depth: u8) -> io::Result<()> {
+        if let Some(metadata) = &self.metadata {
+            metadata.validate_astrometry()?;
+        }
         let file = File::create(path)?;
         let mut w = BufWriter::new(file);
         super::source::write_v3(
@@ -180,6 +186,7 @@ fn load_filtered(path: &Path, region_filter: Option<(&SkyRegion, f64)>) -> io::R
             r.read_exact(&mut meta_bytes)?;
             let m: IndexMetadata = serde_json::from_slice(&meta_bytes)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            m.validate_astrometry()?;
             Some(m)
         } else {
             None
@@ -234,7 +241,11 @@ fn load_filtered(path: &Path, region_filter: Option<(&SkyRegion, f64)>) -> io::R
             }
         }
         if keep {
-            stars.push(IndexStar::without_pm(catalog_id, ra, dec, mag));
+            let mut star = IndexStar::without_pm(catalog_id, ra, dec, mag);
+            star.ref_epoch = metadata
+                .as_ref()
+                .map_or(2016.0, IndexMetadata::position_epoch);
+            stars.push(star);
         }
     }
 
@@ -512,6 +523,7 @@ mod tests {
     fn metadata_round_trip() {
         let mut idx = make_test_index(8, 3);
         idx.metadata = Some(IndexMetadata {
+            astrometry: None,
             scale_lower_arcsec: 30.0,
             scale_upper_arcsec: 90.0,
             n_stars: 8,
@@ -1002,6 +1014,7 @@ mod tests {
                 build_started_utc: "2026-05-05T00:00:00Z".parse::<DateTime<Utc>>().unwrap(),
                 build_finished_utc: "2026-05-05T01:00:00Z".parse::<DateTime<Utc>>().unwrap(),
                 source: BuildSource {
+                    astrometry: None,
                     kind: "test-fixture".into(),
                     release: "test".into(),
                     path: "/tmp".into(),
