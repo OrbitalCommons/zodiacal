@@ -15,6 +15,7 @@ use zodiacal::index::source::DEFAULT_CELL_DEPTH;
 
 mod catalog_source;
 mod gaia_release;
+mod regional_dr4;
 use gaia_release::GaiaRelease;
 
 mod bench_boresight;

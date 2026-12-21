@@ -3052,8 +3052,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "starfield"
 version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ad70f52604da393d1cda0bdc4d7c9916b042c6a89a6ce3dd660a64ce16e5bf0"
+source = "git+https://github.com/OrbitalCommons/starfield?rev=e7ad90200fd8d31ed4791d57765a217780e9ce66#e7ad90200fd8d31ed4791d57765a217780e9ce66"
 dependencies = [
  "starfield-catalogs",
  "starfield-core",
@@ -3062,8 +3061,7 @@ dependencies = [
 [[package]]
 name = "starfield-catalogs"
 version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3cbf45f6bd895cd26708cafd520e4a556b35a649cdc26e60f3d983eff3a3071"
+source = "git+https://github.com/OrbitalCommons/starfield?rev=e7ad90200fd8d31ed4791d57765a217780e9ce66#e7ad90200fd8d31ed4791d57765a217780e9ce66"
 dependencies = [
  "arrow",
  "cdshealpix",
@@ -3083,8 +3081,7 @@ dependencies = [
 [[package]]
 name = "starfield-core"
 version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94c5a2854d6097bec5943b37633750937f1791bf4c187cfeec7d57006caed8bd"
+source = "git+https://github.com/OrbitalCommons/starfield?rev=e7ad90200fd8d31ed4791d57765a217780e9ce66#e7ad90200fd8d31ed4791d57765a217780e9ce66"
 dependencies = [
  "base64",
  "byteorder",

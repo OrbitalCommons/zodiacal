@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Added
+- Motion-padded regional DR4 index builds with configurable PM bounds, selective
+  partition acquisition, post-propagation clipping and region provenance.
 - Target-epoch Gaia index construction (`--epoch`), including full linear
   catalog-state transport, retained NSS predictions, explicit missing-motion
   uncertainty, epoch provenance and stale-index solve diagnostics. See

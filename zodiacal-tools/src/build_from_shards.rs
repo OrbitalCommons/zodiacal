@@ -71,12 +71,21 @@ fn read_shard(
     astrometry: &gaia_release::BuildAstrometry,
     counts: &Mutex<zodiacal::epoch::PropagationCounts>,
 ) -> Result<Vec<ShardRow>, String> {
-    let entries = gaia_release::read(path, release, mag_limit, models)?;
+    let entries = gaia_release::read_selection(
+        path,
+        release,
+        mag_limit,
+        models,
+        astrometry.region.as_ref().map(|r| r.catalog_selection()),
+    )?;
     let mut retained = retained.lock().unwrap();
     let mut out = Vec::with_capacity(entries.len());
     for entry in entries {
         let star = gaia_release::prepare_row(&entry, astrometry)?;
         counts.lock().unwrap().observe(&star.gaia);
+        if !astrometry.contains(&star) {
+            continue;
+        }
         if star.gaia.flags & zodiacal::epoch::FLAG_NSS_FALLBACK == 0
             && let Some((origin, model)) = entry.model
         {
@@ -122,6 +131,7 @@ pub struct BuildFromShardsConfig {
 
 /// Top-level entry point.
 pub fn run(cfg: &BuildFromShardsConfig) -> Result<(), String> {
+    cfg.astrometry.metadata(cfg.release)?;
     if !cfg.mag_limit.is_finite() || cfg.mag_limit > MAX_MAG_LIMIT {
         return Err(format!(
             "--mag-limit {} exceeds hard cap {}; v1 sidecar writer holds all records in RAM, \
@@ -137,7 +147,10 @@ pub fn run(cfg: &BuildFromShardsConfig) -> Result<(), String> {
         ));
     }
 
-    if cfg.release == GaiaRelease::Dr4 && cfg.shards_dir.is_none() {
+    if cfg.release == GaiaRelease::Dr4
+        && cfg.shards_dir.is_none()
+        && cfg.astrometry.region.is_none()
+    {
         return Err("DR4 requires --shards-dir (native Parquet directory)".into());
     }
     let models = gaia_release::models(cfg.nss_dir.as_deref())?;
@@ -149,20 +162,28 @@ pub fn run(cfg: &BuildFromShardsConfig) -> Result<(), String> {
     // Otherwise use the shard set cached by `starfield-gaia` (typically
     // `~/.cache/starfield/gaia/dr3/`), which is the canonical location
     // for already-downloaded GaiaSource files.
-    let (shards, source_label) = match cfg.shards_dir.as_ref() {
-        Some(dir) => {
-            let files = gaia_release::files(dir, cfg.release)
-                .map_err(|e| format!("failed to scan shards directory {}: {e}", dir.display()))?;
-            (files, format!("directory {}", dir.display()))
-        }
-        None => {
-            let cached = Downloader::<Dr3>::list_cached().map_err(|e| {
-                format!(
-                    "failed to list starfield-gaia cached shards: {e}; \
+    let (shards, source_label) = if let Some(region) = &cfg.astrometry.region {
+        (
+            region.files(cfg.shards_dir.as_deref())?,
+            "regional Gaia DR4 selection".into(),
+        )
+    } else {
+        match cfg.shards_dir.as_ref() {
+            Some(dir) => {
+                let files = gaia_release::files(dir, cfg.release).map_err(|e| {
+                    format!("failed to scan shards directory {}: {e}", dir.display())
+                })?;
+                (files, format!("directory {}", dir.display()))
+            }
+            None => {
+                let cached = Downloader::<Dr3>::list_cached().map_err(|e| {
+                    format!(
+                        "failed to list starfield-gaia cached shards: {e}; \
                      pass --shards-dir to override"
-                )
-            })?;
-            (cached, "starfield-gaia cache".to_string())
+                    )
+                })?;
+                (cached, "starfield-gaia cache".to_string())
+            }
         }
     };
     if shards.is_empty() {
@@ -264,9 +285,7 @@ pub fn run(cfg: &BuildFromShardsConfig) -> Result<(), String> {
     );
 
     let mut index = build_index(&star_tuples, &builder_cfg);
-    let mut astrometry =
-        zodiacal::epoch::IndexAstrometry::gaia(cfg.release.label(), cfg.astrometry.epoch)
-            .map_err(|e| e.to_string())?;
+    let mut astrometry = cfg.astrometry.metadata(cfg.release)?;
     if cfg.astrometry.epoch.is_some() {
         let counts = counts.into_inner().unwrap();
         eprintln!(

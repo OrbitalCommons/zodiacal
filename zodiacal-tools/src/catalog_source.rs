@@ -14,7 +14,7 @@ pub struct NativeCatalog {
 }
 impl NativeCatalog {
     pub fn prepare(
-        input: &Path,
+        input: Option<&Path>,
         scratch: &Path,
         release: GaiaRelease,
         depth: u8,
@@ -26,7 +26,12 @@ impl NativeCatalog {
             return Err("native catalog cell depth must be <= 14 (u32 cell ids)".into());
         }
         std::fs::create_dir_all(scratch).map_err(|e| e.to_string())?;
-        let files = gaia_release::files(input, release)?;
+        astrometry.metadata(release)?;
+        let files = if let Some(region) = &astrometry.region {
+            region.files(input)?
+        } else {
+            gaia_release::files(input.ok_or("native catalog directory required")?, release)?
+        };
         if files.is_empty() {
             return Err("no catalog partitions found".into());
         }
@@ -35,7 +40,13 @@ impl NativeCatalog {
         let mut counts = zodiacal::epoch::PropagationCounts::default();
         for (partition, file) in files.iter().enumerate() {
             let mut cells: BTreeMap<u32, Vec<GaiaRecord>> = BTreeMap::new();
-            for row in gaia_release::read(file, release, mag_limit, models)? {
+            for row in gaia_release::read_selection(
+                file,
+                release,
+                mag_limit,
+                models,
+                astrometry.region.as_ref().map(|r| r.catalog_selection()),
+            )? {
                 let star = gaia_release::prepare_row(&row, astrometry)?;
                 if !star.ra_rad.is_finite()
                     || !star.dec_rad.is_finite()
@@ -48,6 +59,9 @@ impl NativeCatalog {
                     ));
                 }
                 counts.observe(&star.gaia);
+                if !astrometry.contains(&star) {
+                    continue;
+                }
                 if star.gaia.flags & zodiacal::epoch::FLAG_NSS_FALLBACK == 0
                     && let Some((origin, model)) = row.model
                 {
@@ -72,6 +86,9 @@ impl NativeCatalog {
                     .map_err(|e| e.to_string())?;
                 chunks.entry(cell).or_default().push(path);
             }
+        }
+        if astrometry.region.is_some() && chunks.is_empty() {
+            return Err("no stars in requested region after propagation".into());
         }
         Ok(Self {
             chunks,
@@ -244,7 +261,7 @@ mod tests {
             ..Default::default()
         };
         let source = NativeCatalog::prepare(
-            &input,
+            Some(&input),
             &tmp.path().join("scratch"),
             GaiaRelease::Dr3,
             5,
@@ -398,7 +415,7 @@ mod tests {
             std::fs::copy(&fixture, input.join(name)).unwrap();
         }
         let source = NativeCatalog::prepare(
-            &input,
+            Some(&input),
             &tmp.path().join("scratch"),
             GaiaRelease::Dr4,
             0,

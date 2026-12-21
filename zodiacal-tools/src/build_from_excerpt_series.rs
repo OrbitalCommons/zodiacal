@@ -115,7 +115,9 @@ pub struct BuildFromExcerptSeriesConfig {
 
 /// Top-level entry point.
 pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
-    let native_partitions = cfg.native_partitions || cfg.astrometry.epoch.is_some();
+    cfg.astrometry.metadata(cfg.release)?;
+    let native_partitions =
+        cfg.native_partitions || cfg.astrometry.epoch.is_some() || cfg.astrometry.region.is_some();
     if !cfg.mag_limit.is_finite() || cfg.mag_limit > MAX_MAG_LIMIT {
         return Err(format!(
             "--mag-limit {} exceeds hard cap {}; tighten the limit or run a deeper build with a streaming sidecar.",
@@ -138,7 +140,10 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
         return Err("--max-stars-per-cell must be > 0".to_string());
     }
 
-    if cfg.release == GaiaRelease::Dr4 && cfg.excerpt_dir.is_none() {
+    if cfg.release == GaiaRelease::Dr4
+        && cfg.excerpt_dir.is_none()
+        && cfg.astrometry.region.is_none()
+    {
         return Err("DR4 requires --excerpt-dir with native or by-cell Parquet files".into());
     }
     // Model retention is collected while visiting source shards. Until it is
@@ -171,6 +176,7 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
     // Resolve excerpt source. `None` → starfield-gaia's cached dir.
     let (excerpt_dir, source_label) = match cfg.excerpt_dir.as_ref() {
         Some(d) => (d.clone(), format!("directory {}", d.display())),
+        None if cfg.astrometry.region.is_some() => (PathBuf::new(), "Datastore Gaia DR4".into()),
         None => {
             let cached = Downloader::<Dr3>::list_cached().map_err(|e| {
                 format!(
@@ -197,7 +203,11 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
     let counts;
     let source: Box<dyn CellStarSource> = if native_partitions {
         let source = crate::catalog_source::NativeCatalog::prepare(
-            &excerpt_dir,
+            if cfg.astrometry.region.is_some() && cfg.excerpt_dir.is_none() {
+                None
+            } else {
+                Some(&excerpt_dir)
+            },
             &cfg.work_dir.join("source-cells"),
             cfg.release,
             cfg.cell_depth,
@@ -275,9 +285,7 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
     }
     // Tidy phase.
     let finished = Utc::now();
-    let mut astrometry =
-        zodiacal::epoch::IndexAstrometry::gaia(cfg.release.label(), cfg.astrometry.epoch)
-            .map_err(|e| e.to_string())?;
+    let mut astrometry = cfg.astrometry.metadata(cfg.release)?;
     if cfg.astrometry.epoch.is_some() {
         eprintln!(
             "Propagation: {}",
@@ -303,7 +311,11 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
                 }
                 .to_string(),
                 release: cfg.release.label().to_string(),
-                path: excerpt_dir.display().to_string(),
+                path: if cfg.astrometry.region.is_some() && cfg.excerpt_dir.is_none() {
+                    "datastore://gaia/dr4/GaiaSource".into()
+                } else {
+                    excerpt_dir.display().to_string()
+                },
             },
         },
         gaia: GaiaMetadata {

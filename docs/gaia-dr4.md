@@ -127,3 +127,45 @@ independent observational validation of every DR4 solution.
 The CLI `batch-solve` command rejects indexes with nonlinear companions; use
 `solve --obs-epoch` per observation or the model-aware library API. Keep the
 model companion with its index: the legacy `Index::load` API does not load it.
+
+## Regional index construction
+
+Both builders accept `--region-cone RA,DEC,RADIUS` in degrees with `--release dr4`.
+The requested cone describes positions at `--epoch` (J2017.5 if omitted).
+Without an input directory, only selected GaiaSource partitions are resolved
+through Datastore's configured cache/mirror/upstream policy:
+
+```sh
+zodiacal-tools build-from-shards --release dr4 --region-cone 44,10,1 \
+  --epoch 2030 --max-expected-pm 10.4 --output-prefix /indexes/region
+zodiacal-tools build-from-excerpt-series --release dr4 --region-cone 44,10,1 \
+  --epoch 2030 --work-dir /scratch/region --output-prefix /indexes/region
+```
+
+For local data, pass `--shards-dir /data/GaiaSource` or
+`--excerpt-dir /data/GaiaSource`. This is the table root containing `data/`,
+`_data_file_sizes.txt` and `_MD5SUM.txt`, unlike the recursive nonregional examples.
+`--dr4-index-dir` can supply the two metadata files separately. A complete ESA
+partition index is required, but only selected data files need to exist locally.
+Selected files are verified against the manifest's byte counts and MD5 sums.
+
+Catalog selection uses radius
+`min(180°, requested_radius + max_expected_pm * abs(epoch - 2017.5) / 3600 + 1/60)`.
+The PM bound defaults to 10.4 arcsec/year. Starfield additionally applies its
+1′ source-ID/position margin to partition and row-group selection. Rows retain
+the padded catalog cone until propagation; clipping to the original cone happens
+**after propagation and before cell assignment, brightness caps and quads**.
+The bound is an assumption, not a universal completeness guarantee: increase it
+for faster sources or larger nonlinear/perspective displacement. With no target
+epoch, the motion contribution is zero. NSS model files must cover the padded
+selection and still need `--nss-dir`; this does not fetch NSS tables automatically.
+
+Headers/manifests record the requested cone, padded catalog radius and PM bound
+in `astrometry.region`. Propagation counters include padded candidate rows,
+including stars subsequently clipped. Regional bundles use native staging and
+require an empty work directory. The synthetic ingress regression verifies both
+builders retain a star moving into the cone by 2030, remove outgoing stars, and
+apply the cap only afterward; an offline test checks selective acquisition.
+
+This draft currently pins Starfield main for its partition API. It must switch
+to published Starfield 0.20 before merging or releasing.
