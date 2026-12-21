@@ -18,9 +18,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
+use crate::gaia_release::{self, GaiaRelease};
 use rayon::prelude::*;
 use starfield::catalogs::gaia::download::Downloader;
-use starfield::catalogs::gaia::{Dr3, Dr3Catalog, Dr3Entry};
+use starfield::catalogs::gaia::{Dr3, GaiaCore};
+use zodiacal::astrometry::{AstrometryModels, SourceModel};
 
 use zodiacal::index::builder::{IndexBuilderConfig, build_index};
 use zodiacal::refinement::{DEFAULT_PIVOT_STRIDE, SidecarRecord, write_sidecar};
@@ -36,49 +38,27 @@ pub type IndexStarTuple = (u64, f64, f64, f64);
 /// Pair emitted per accepted Gaia row.
 pub type ShardRow = (IndexStarTuple, SidecarRecord);
 
-/// Find every `*.csv` or `*.csv.gz` in `dir`. Returns sorted paths.
-///
-/// Accepts both starfield-gaia's "excerpt" layout
-/// (`shard_NNNN.csv.gz` under `~/.cache/starfield/gaia-excerpts/<name>/`)
-/// and the raw ESA `GaiaSource_NNN-NNN-NNN.csv.gz` layout — the column
-/// schema is identical in both cases, so `Dr3Catalog::from_csv_file`
-/// reads either uniformly.
-fn find_shard_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut files: Vec<PathBuf> = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let name = match path.file_name().and_then(|n| n.to_str()) {
-            Some(n) => n,
-            None => continue,
-        };
-        if name.ends_with(".csv.gz") || name.ends_with(".csv") {
-            files.push(path);
-        }
-    }
-    files.sort();
-    Ok(files)
-}
-
 /// Convert a single `Dr3Entry` to (index tuple, sidecar record).
 ///
 /// `f64::NAN` is used for unpublished optional astrometry, matching the
 /// `SidecarRecord` schema. Sigmas (which `GaiaCore` stores as `f32`) are
 /// passed through; `NaN` for unpublished optional sigmas.
-pub fn entry_to_records(entry: &Dr3Entry) -> ShardRow {
-    let core = &entry.core;
+#[cfg(test)]
+pub fn entry_to_records(entry: &starfield::catalogs::gaia::Dr3Entry) -> ShardRow {
+    core_to_records(
+        &entry.core,
+        entry
+            .radial_velocity
+            .as_ref()
+            .and_then(|rv| rv.radial_velocity),
+    )
+}
+fn core_to_records(core: &GaiaCore, radial_velocity: Option<f64>) -> ShardRow {
     let ra_rad = core.ra.to_radians();
     let dec_rad = core.dec.to_radians();
     let mag = core.phot_g_mean_mag;
 
-    let radial_velocity = entry
-        .radial_velocity
-        .as_ref()
-        .and_then(|rv| rv.radial_velocity)
-        .unwrap_or(f64::NAN);
+    let radial_velocity = radial_velocity.unwrap_or(f64::NAN);
 
     let record = SidecarRecord {
         source_id: core.source_id,
@@ -100,28 +80,31 @@ pub fn entry_to_records(entry: &Dr3Entry) -> ShardRow {
     ((core.source_id, ra_rad, dec_rad, mag), record)
 }
 
-/// Read one shard via `Dr3Catalog::from_csv_file` (the canonical
-/// high-level reader for Gaia DR3 CSV shards) and return all kept
-/// stars as (tuple, record) pairs.
-fn read_shard(path: &Path, mag_limit: f64) -> Result<Vec<ShardRow>, String> {
-    let catalog = Dr3Catalog::from_csv_file(path, mag_limit)
-        .map_err(|e| format!("{}: load failed: {e}", path.display()))?;
-
-    // `brighter_than_ref(f64::INFINITY)` is the only inherent (non-trait)
-    // accessor on `GaiaCatalogBase` that yields `&R::Entry` for every
-    // loaded row — using `StarCatalog::stars()` would require both
-    // crates to agree on a single `starfield` instance, which they
-    // don't (starfield-gaia is git-pinned, zodiacal pulls from
-    // crates.io).
-    let entries = catalog.0.brighter_than_ref(f64::INFINITY);
+/// Read a release-typed shard and retain its nonlinear models.
+fn read_shard(
+    path: &Path,
+    mag_limit: f64,
+    release: GaiaRelease,
+    models: &gaia_release::Models,
+    retained: &Mutex<AstrometryModels>,
+) -> Result<Vec<ShardRow>, String> {
+    let entries = gaia_release::read(path, release, mag_limit, models)?;
+    let mut retained = retained.lock().unwrap();
     let mut out = Vec::with_capacity(entries.len());
     for entry in entries {
-        // mag_limit is already applied at load time, but defensively
-        // skip NaN mags — a NaN here would corrupt the brightness sort.
-        if !entry.core.phot_g_mean_mag.is_finite() {
-            continue;
+        if let Some((origin, model)) = entry.model {
+            retained.sources.insert(
+                entry.core.source_id,
+                SourceModel {
+                    origin,
+                    model_source_id: model.source_id,
+                    solution_type: model.solution_type,
+                    reference_flux_g: model.reference_flux_g,
+                    astrometry: model.astrometry,
+                },
+            );
         }
-        out.push(entry_to_records(entry));
+        out.push(core_to_records(&entry.core, entry.radial_velocity));
     }
     Ok(out)
 }
@@ -131,6 +114,8 @@ fn read_shard(path: &Path, mag_limit: f64) -> Result<Vec<ShardRow>, String> {
 /// `shards_dir = None` tells the tool to use the shard set cached by
 /// `starfield-gaia` (i.e. files under `~/.cache/starfield/gaia/dr3/`).
 pub struct BuildFromShardsConfig {
+    pub release: GaiaRelease,
+    pub nss_dir: Option<PathBuf>,
     pub shards_dir: Option<PathBuf>,
     pub output_prefix: PathBuf,
     pub mag_limit: f64,
@@ -161,6 +146,11 @@ pub fn run(cfg: &BuildFromShardsConfig) -> Result<(), String> {
         ));
     }
 
+    if cfg.release == GaiaRelease::Dr4 && cfg.shards_dir.is_none() {
+        return Err("DR4 requires --shards-dir (native Parquet directory)".into());
+    }
+    let models = gaia_release::models(cfg.nss_dir.as_deref())?;
+    let retained = Mutex::new(AstrometryModels::default());
     let t0 = Instant::now();
 
     // Resolve shards. If --shards-dir is provided, scan that directory.
@@ -169,7 +159,7 @@ pub fn run(cfg: &BuildFromShardsConfig) -> Result<(), String> {
     // for already-downloaded GaiaSource files.
     let (shards, source_label) = match cfg.shards_dir.as_ref() {
         Some(dir) => {
-            let files = find_shard_files(dir)
+            let files = gaia_release::files(dir, cfg.release)
                 .map_err(|e| format!("failed to scan shards directory {}: {e}", dir.display()))?;
             (files, format!("directory {}", dir.display()))
         }
@@ -209,7 +199,7 @@ pub fn run(cfg: &BuildFromShardsConfig) -> Result<(), String> {
         if any_error.lock().unwrap().is_some() {
             return;
         }
-        match read_shard(path, cfg.mag_limit) {
+        match read_shard(path, cfg.mag_limit, cfg.release, &models, &retained) {
             Ok(rows) => {
                 let n = rows.len();
                 let mut tuples = star_tuples.lock().unwrap();
@@ -283,6 +273,13 @@ pub fn run(cfg: &BuildFromShardsConfig) -> Result<(), String> {
         build_elapsed.as_secs_f64()
     );
 
+    if cfg.release == GaiaRelease::Dr4 {
+        retained
+            .lock()
+            .unwrap()
+            .save(with_suffix(&cfg.output_prefix, "zdcl.nss.json"))
+            .map_err(|e| e.to_string())?;
+    }
     let zdcl_path = with_suffix(&cfg.output_prefix, "zdcl");
     let sidecar_path = with_suffix(&cfg.output_prefix, "zdcl.gaia");
 
@@ -423,6 +420,8 @@ mod tests {
     #[test]
     fn run_rejects_excessive_mag_limit() {
         let cfg = BuildFromShardsConfig {
+            release: GaiaRelease::Dr3,
+            nss_dir: None,
             shards_dir: Some(PathBuf::from("/nonexistent")),
             output_prefix: PathBuf::from("/tmp/_zt_test"),
             mag_limit: 19.5,
@@ -439,6 +438,8 @@ mod tests {
     #[test]
     fn run_rejects_inverted_scale_range() {
         let cfg = BuildFromShardsConfig {
+            release: GaiaRelease::Dr3,
+            nss_dir: None,
             shards_dir: Some(PathBuf::from("/nonexistent")),
             output_prefix: PathBuf::from("/tmp/_zt_test"),
             mag_limit: 14.0,

@@ -394,6 +394,21 @@ impl ZdclBundle {
         source_id: u64,
         cell_hint: Option<u32>,
     ) -> io::Result<Option<GaiaRecord>> {
+        // Native partitioning uses positions, not the DR3 source-id prefix.
+        // DR4 consolidated ids likewise need not encode the selected position.
+        // A supplied hint is exact; without one, scan populated cells for these
+        // layouts rather than silently returning a false missing-source result.
+        if cell_hint.is_none()
+            && (self.manifest.build_metadata.source.kind == "gaia-native-partitions"
+                || self.manifest.build_metadata.source.release == "Dr4")
+        {
+            for &cell in &self.populated_cells {
+                if let Some(record) = self.gaia_get(source_id, Some(cell))? {
+                    return Ok(Some(record));
+                }
+            }
+            return Ok(None);
+        }
         let cell_id = match cell_hint {
             Some(c) => c,
             None => match self.derive_cell_from_source_id(source_id)? {

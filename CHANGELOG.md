@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+- Opt-in native Gaia DR4 Parquet ingestion and Datastore acquisition, preserving
+  per-source catalog epochs and selected nonlinear astrometry models.
+- Disk-backed native partition-to-bundle building and explicit model-aware
+  resident/regional solving. See [DR4 inputs](docs/gaia-dr4.md).
+
 ### Changed
 - Use published Starfield 0.19 as the foundation for Gaia DR4 ingestion.
   Callers passing Starfield coordinate types (for example into `SkyRegion`)
