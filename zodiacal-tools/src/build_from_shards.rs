@@ -69,13 +69,17 @@ fn read_shard(
     models: &gaia_release::Models,
     retained: &Mutex<AstrometryModels>,
     astrometry: &gaia_release::BuildAstrometry,
+    counts: &Mutex<zodiacal::epoch::PropagationCounts>,
 ) -> Result<Vec<ShardRow>, String> {
     let entries = gaia_release::read(path, release, mag_limit, models)?;
     let mut retained = retained.lock().unwrap();
     let mut out = Vec::with_capacity(entries.len());
     for entry in entries {
         let star = gaia_release::prepare_row(&entry, astrometry)?;
-        if let Some((origin, model)) = entry.model {
+        counts.lock().unwrap().observe(&star.gaia);
+        if star.gaia.flags & zodiacal::epoch::FLAG_NSS_FALLBACK == 0
+            && let Some((origin, model)) = entry.model
+        {
             retained.sources.insert(
                 entry.core.source_id,
                 SourceModel {
@@ -138,6 +142,7 @@ pub fn run(cfg: &BuildFromShardsConfig) -> Result<(), String> {
     }
     let models = gaia_release::models(cfg.nss_dir.as_deref())?;
     let retained = Mutex::new(AstrometryModels::default());
+    let counts = Mutex::new(zodiacal::epoch::PropagationCounts::default());
     let t0 = Instant::now();
 
     // Resolve shards. If --shards-dir is provided, scan that directory.
@@ -193,6 +198,7 @@ pub fn run(cfg: &BuildFromShardsConfig) -> Result<(), String> {
             &models,
             &retained,
             &cfg.astrometry,
+            &counts,
         ) {
             Ok(rows) => {
                 let n = rows.len();
@@ -258,8 +264,17 @@ pub fn run(cfg: &BuildFromShardsConfig) -> Result<(), String> {
     );
 
     let mut index = build_index(&star_tuples, &builder_cfg);
-    let astrometry =
-        zodiacal::epoch::IndexAstrometry::gaia(cfg.release.label(), cfg.astrometry.epoch);
+    let mut astrometry =
+        zodiacal::epoch::IndexAstrometry::gaia(cfg.release.label(), cfg.astrometry.epoch)
+            .map_err(|e| e.to_string())?;
+    if cfg.astrometry.epoch.is_some() {
+        let counts = counts.into_inner().unwrap();
+        eprintln!(
+            "Propagation: {}",
+            serde_json::to_string(&counts).map_err(|e| e.to_string())?
+        );
+        astrometry.propagation = Some(counts);
+    }
     for star in &mut index.stars {
         star.ref_epoch = astrometry.position_epoch;
     }

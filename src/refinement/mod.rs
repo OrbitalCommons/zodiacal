@@ -6,7 +6,7 @@
 //!
 //! The underlying physics is implemented in `starfield`; this module adapts
 //! zodiacal's catalog + observation types into starfield's `Star` / `Position`
-//! pipeline and adds a weighted iterative WCS re-fit on top.
+//! pipeline and adds an unweighted iterative WCS re-fit with uncertainty diagnostics.
 
 mod apparent;
 mod refine;

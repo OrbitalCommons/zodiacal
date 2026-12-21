@@ -13,8 +13,37 @@ pub const FLAG_EPOCH_PROPAGATED: u32 = 1 << 8;
 pub const FLAG_MISSING_MOTION: u32 = 1 << 9;
 /// Position is a nonlinear prediction; retain its model companion.
 pub const FLAG_NONLINEAR_POSITION: u32 = 1 << 10;
-/// Distance is unavailable or below SOFA's usable parallax floor.
+/// Distance is unavailable/unreliable, or full space-motion transport failed.
 pub const FLAG_ANGULAR_ONLY: u32 = 1 << 11;
+/// SOFA could not transport a physically plausible full space-motion state.
+pub const FLAG_SPACE_MOTION_FALLBACK: u32 = 1 << 12;
+/// A retained NSS model failed; this is a linear catalog prediction instead.
+pub const FLAG_NSS_FALLBACK: u32 = 1 << 13;
+
+/// Counts over magnitude-selected input rows, before spatial brightness caps.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PropagationCounts {
+    pub sources: u64,
+    pub missing_motion: u64,
+    pub angular_only: u64,
+    pub space_motion_fallback: u64,
+    pub nonlinear: u64,
+    pub nonlinear_fallback: u64,
+}
+impl PropagationCounts {
+    pub fn observe(&mut self, record: &GaiaRecord) {
+        self.sources += 1;
+        for (count, flag) in [
+            (&mut self.missing_motion, FLAG_MISSING_MOTION),
+            (&mut self.angular_only, FLAG_ANGULAR_ONLY),
+            (&mut self.space_motion_fallback, FLAG_SPACE_MOTION_FALLBACK),
+            (&mut self.nonlinear, FLAG_NONLINEAR_POSITION),
+            (&mut self.nonlinear_fallback, FLAG_NSS_FALLBACK),
+        ] {
+            *count += u64::from(record.flags & flag != 0);
+        }
+    }
+}
 
 /// Provenance stored in index JSON headers and bundle manifests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,17 +56,32 @@ pub struct IndexAstrometry {
     pub position_epoch: f64,
     /// Assumed missing-PM dispersion (mas/year), not a Gaia measurement.
     pub missing_pm_sigma: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub propagation: Option<PropagationCounts>,
 }
 impl IndexAstrometry {
-    pub fn gaia(release: &str, options: Option<EpochOptions>) -> Self {
-        let catalog_epoch = if release == "Dr4" { 2017.5 } else { 2016.0 };
-        Self {
+    pub fn gaia(release: &str, options: Option<EpochOptions>) -> io::Result<Self> {
+        let catalog_epoch = match release {
+            "Dr3" => 2016.0,
+            "Dr4" => 2017.5,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unsupported Gaia release; supply explicit catalog epoch metadata",
+                ));
+            }
+        };
+        if let Some(options) = options {
+            EpochOptions::new(options.epoch, options.missing_pm_sigma)?;
+        }
+        Ok(Self {
             catalog: "Gaia".into(),
             release: release.into(),
             catalog_epoch,
             position_epoch: options.map_or(catalog_epoch, |o| o.epoch),
             missing_pm_sigma: options.map(|o| o.missing_pm_sigma),
-        }
+            propagation: None,
+        })
     }
     pub fn validate(&self) -> io::Result<()> {
         if !self.catalog_epoch.is_finite()
@@ -90,7 +134,7 @@ pub fn parse_epoch(value: &str) -> Result<f64, String> {
 
 /// Transport a Gaia state to a target epoch. Finite positive parallax uses
 /// SOFA's relativistic catalog-state transport, including RV/perspective terms.
-/// Unknown distance uses rectilinear unit-sphere tangent motion with no invented
+/// Unknown/unreliable distance uses rectilinear unit-sphere tangent motion with no invented
 /// distance. Unknown RV is assumed zero for transport and remains missing.
 /// Position sigmas grow using independent PM errors; full covariance is absent.
 /// Missing PM stays fixed, with the configured uncertainty floor and flag.
@@ -119,8 +163,9 @@ pub fn propagate_record(record: &GaiaRecord, options: EpochOptions) -> io::Resul
     if has_pm && dt != 0.0 {
         let ra = record.ra.to_radians();
         let dec = record.dec.to_radians();
+        let mut transported = false;
         if record.parallax.is_finite() && record.parallax >= 0.0001 && dec.cos().abs() > 1e-15 {
-            let (state, status) = sofars::astro::starpm(
+            let result = sofars::astro::starpm(
                 ra,
                 dec,
                 record.pmra * MAS_TO_RAD / dec.cos(),
@@ -135,24 +180,24 @@ pub fn propagate_record(record: &GaiaRecord, options: EpochOptions) -> io::Resul
                 (record.ref_epoch - 2000.0) * 365.25,
                 2451545.0,
                 (options.epoch - 2000.0) * 365.25,
-            )
-            .map_err(|status| {
-                io::Error::other(format!("SOFA state transport failed ({status})"))
-            })?;
-            if status != 0 {
-                return Err(io::Error::other(format!(
-                    "SOFA state transport warning ({status}); refusing substituted state"
-                )));
+            );
+            if let Ok((state, 0)) = result
+                && state.iter().all(|value| value.is_finite())
+            {
+                transported = true;
+                out.ra = state[0].to_degrees();
+                out.dec = state[1].to_degrees();
+                out.pmra = state[2] * state[1].cos() / MAS_TO_RAD;
+                out.pmdec = state[3] / MAS_TO_RAD;
+                out.parallax = state[4] * 1000.0;
+                if record.radial_velocity.is_finite() {
+                    out.radial_velocity = state[5];
+                }
+            } else {
+                out.flags |= FLAG_SPACE_MOTION_FALLBACK;
             }
-            out.ra = state[0].to_degrees();
-            out.dec = state[1].to_degrees();
-            out.pmra = state[2] * state[1].cos() / MAS_TO_RAD;
-            out.pmdec = state[3] / MAS_TO_RAD;
-            out.parallax = state[4] * 1000.0;
-            if record.radial_velocity.is_finite() {
-                out.radial_velocity = state[5];
-            }
-        } else {
+        }
+        if !transported {
             out.flags |= FLAG_ANGULAR_ONLY;
             let r = [dec.cos() * ra.cos(), dec.cos() * ra.sin(), dec.sin()];
             let east = [-ra.sin(), ra.cos(), 0.0];

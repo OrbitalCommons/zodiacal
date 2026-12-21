@@ -82,7 +82,7 @@ pub fn read(
     mag_limit: f64,
     models: &Models,
 ) -> Result<Vec<GaiaRow>, String> {
-    match release {
+    let rows: Result<Vec<GaiaRow>, String> = match release {
         GaiaRelease::Dr3 => {
             let catalog = Dr3Catalog::from_csv_file(path, mag_limit).map_err(|e| e.to_string())?;
             Ok(catalog
@@ -129,7 +129,22 @@ pub fn read(
             }
             Ok(out)
         }
+    };
+    let rows = rows?;
+    let expected = zodiacal::epoch::IndexAstrometry::gaia(release.label(), None)
+        .map_err(|e| e.to_string())?
+        .catalog_epoch;
+    for row in &rows {
+        if row.core.ref_epoch != expected {
+            return Err(format!(
+                "source {} reference epoch {} disagrees with {} epoch {expected}",
+                row.core.source_id,
+                row.core.ref_epoch,
+                release.label()
+            ));
+        }
     }
+    Ok(rows)
 }
 
 /// Tables accepted by the checked ESA acquisition command.
@@ -261,6 +276,49 @@ mod tests {
         assert!(star.gaia.sigma_ra.is_nan());
     }
     #[test]
+    fn invalid_nss_prediction_keeps_flagged_linear_state() {
+        use zodiacal::astrometry::{NonlinearAstrometry, NonlinearMotion};
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/gaia-dr4/thumbnail-eight.parquet");
+        let mut row = read(&file, GaiaRelease::Dr4, 22.0, &Models::new())
+            .unwrap()
+            .remove(0);
+        let settings = BuildAstrometry {
+            epoch: Some(zodiacal::epoch::EpochOptions::new(2030.0, 100.0).unwrap()),
+            ..Default::default()
+        };
+        let linear = prepare_row(&row, &settings).unwrap();
+        row.model = Some((
+            "nss_acceleration_astro".into(),
+            NssModel {
+                source_id: 42,
+                solution_type: "Acceleration7".into(),
+                reference_flux_g: None,
+                astrometry: NonlinearAstrometry {
+                    ra_rad: row.core.ra.to_radians(),
+                    dec_rad: row.core.dec.to_radians(),
+                    ref_epoch: 2017.5,
+                    proper_motion: [0.0, 0.0],
+                    motion: NonlinearMotion::Acceleration {
+                        acceleration: [f64::NAN, 0.0],
+                        jerk: [0.0, 0.0],
+                    },
+                },
+            },
+        ));
+        let fallback = prepare_row(&row, &settings).unwrap();
+        assert_eq!(
+            (fallback.ra_rad, fallback.dec_rad),
+            (linear.ra_rad, linear.dec_rad)
+        );
+        assert_ne!(fallback.gaia.flags & zodiacal::epoch::FLAG_NSS_FALLBACK, 0);
+        let mut counts = zodiacal::epoch::PropagationCounts::default();
+        counts.observe(&fallback.gaia);
+        assert_eq!(counts.nonlinear_fallback, 1);
+        row.core.ra = f64::NAN;
+        assert!(prepare_row(&row, &settings).is_err());
+    }
+    #[test]
     fn native_dr4_rows_preserve_epoch_and_release_selection() {
         let file = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../tests/fixtures/gaia-dr4/thumbnail-eight.parquet");
@@ -326,30 +384,32 @@ pub fn prepare_row(
         row.ruwe,
     );
     if let Some(options) = settings.epoch {
+        // Validate the catalog row and prepare a usable fallback first.
+        star.gaia = zodiacal::epoch::propagate_record(&star.gaia, options)
+            .map_err(|e| format!("source {}: {e}", star.catalog_id))?;
         if let Some((_, model)) = &row.model {
-            let position = model
-                .astrometry
-                .position_at(
-                    options.epoch,
-                    settings.flux_ratios.get(&star.catalog_id).copied(),
-                )
-                .map_err(|e| format!("source {}: {e}", star.catalog_id))?;
-            star.gaia.ra = position.ra.to_degrees();
-            star.gaia.dec = position.dec.to_degrees();
-            // Snapshot PM is zero: subsequent model-aware preparation uses the
-            // retained catalog model, never extrapolates this snapshot linearly.
-            star.gaia.pmra = 0.0;
-            star.gaia.pmdec = 0.0;
-            star.gaia.ref_epoch = options.epoch;
-            star.gaia.sigma_ra = f32::NAN;
-            star.gaia.sigma_dec = f32::NAN;
-            star.gaia.sigma_pmra = f32::NAN;
-            star.gaia.sigma_pmdec = f32::NAN;
-            star.gaia.flags |=
-                zodiacal::epoch::FLAG_NONLINEAR_POSITION | zodiacal::epoch::FLAG_EPOCH_PROPAGATED;
-        } else {
-            star.gaia = zodiacal::epoch::propagate_record(&star.gaia, options)
-                .map_err(|e| format!("source {}: {e}", star.catalog_id))?;
+            match model.astrometry.position_at(
+                options.epoch,
+                settings.flux_ratios.get(&star.catalog_id).copied(),
+            ) {
+                Ok(position) => {
+                    star.gaia.ra = position.ra.to_degrees();
+                    star.gaia.dec = position.dec.to_degrees();
+                    star.gaia.pmra = 0.0;
+                    star.gaia.pmdec = 0.0;
+                    star.gaia.sigma_ra = f32::NAN;
+                    star.gaia.sigma_dec = f32::NAN;
+                    star.gaia.sigma_pmra = f32::NAN;
+                    star.gaia.sigma_pmdec = f32::NAN;
+                    star.gaia.flags &= !(zodiacal::epoch::FLAG_ANGULAR_ONLY
+                        | zodiacal::epoch::FLAG_SPACE_MOTION_FALLBACK
+                        | zodiacal::epoch::FLAG_MISSING_MOTION);
+                    star.gaia.flags |= zodiacal::epoch::FLAG_NONLINEAR_POSITION;
+                }
+                Err(_) => {
+                    star.gaia.flags |= zodiacal::epoch::FLAG_NSS_FALLBACK;
+                }
+            }
         }
         star.ra_rad = star.gaia.ra.to_radians();
         star.dec_rad = star.gaia.dec.to_radians();

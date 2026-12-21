@@ -151,7 +151,7 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
             .is_some()
     {
         return Err(
-            "DR4 model builds require an empty --work-dir; resuming would omit model records"
+            "Native/DR4 builds require an empty --work-dir; resume cannot restore staging/model records"
                 .into(),
         );
     }
@@ -194,6 +194,7 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
     eprintln!("Excerpt source: {source_label}");
 
     let retained;
+    let counts;
     let source: Box<dyn CellStarSource> = if native_partitions {
         let source = crate::catalog_source::NativeCatalog::prepare(
             &excerpt_dir,
@@ -205,6 +206,7 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
             &cfg.astrometry,
         )?;
         retained = source.retained.clone();
+        counts = source.counts.clone();
         Box::new(source)
     } else {
         let mut source = BycellExcerptSource::open_with_depth(
@@ -222,6 +224,7 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
             source.source_depth()
         );
         retained = source.retained.clone();
+        counts = Default::default();
         Box::new(source)
     };
 
@@ -272,6 +275,16 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
     }
     // Tidy phase.
     let finished = Utc::now();
+    let mut astrometry =
+        zodiacal::epoch::IndexAstrometry::gaia(cfg.release.label(), cfg.astrometry.epoch)
+            .map_err(|e| e.to_string())?;
+    if cfg.astrometry.epoch.is_some() {
+        eprintln!(
+            "Propagation: {}",
+            serde_json::to_string(&counts).map_err(|e| e.to_string())?
+        );
+        astrometry.propagation = Some(counts);
+    }
     let metadata = TidyMetadata {
         cell_depth: cfg.cell_depth,
         experiment: cfg.experiment.clone(),
@@ -280,10 +293,7 @@ pub fn run(cfg: &BuildFromExcerptSeriesConfig) -> Result<(), String> {
             build_started_utc: started,
             build_finished_utc: finished,
             source: BuildSource {
-                astrometry: Some(zodiacal::epoch::IndexAstrometry::gaia(
-                    cfg.release.label(),
-                    cfg.astrometry.epoch,
-                )),
+                astrometry: Some(astrometry),
                 kind: if native_partitions {
                     "gaia-native-partitions"
                 } else if cfg.release == GaiaRelease::Dr4 {

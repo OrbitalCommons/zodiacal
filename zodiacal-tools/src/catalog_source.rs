@@ -10,6 +10,7 @@ use zodiacal::index::cell_builder::{CellStar, CellStarSource};
 pub struct NativeCatalog {
     chunks: BTreeMap<u32, Vec<PathBuf>>,
     pub retained: Arc<Mutex<AstrometryModels>>,
+    pub counts: zodiacal::epoch::PropagationCounts,
 }
 impl NativeCatalog {
     pub fn prepare(
@@ -31,6 +32,7 @@ impl NativeCatalog {
         }
         let mut chunks: BTreeMap<u32, Vec<PathBuf>> = BTreeMap::new();
         let mut retained = AstrometryModels::default();
+        let mut counts = zodiacal::epoch::PropagationCounts::default();
         for (partition, file) in files.iter().enumerate() {
             let mut cells: BTreeMap<u32, Vec<GaiaRecord>> = BTreeMap::new();
             for row in gaia_release::read(file, release, mag_limit, models)? {
@@ -45,7 +47,10 @@ impl NativeCatalog {
                         star.catalog_id
                     ));
                 }
-                if let Some((origin, model)) = row.model {
+                counts.observe(&star.gaia);
+                if star.gaia.flags & zodiacal::epoch::FLAG_NSS_FALLBACK == 0
+                    && let Some((origin, model)) = row.model
+                {
                     retained.sources.insert(
                         star.catalog_id,
                         SourceModel {
@@ -71,6 +76,7 @@ impl NativeCatalog {
         Ok(Self {
             chunks,
             retained: Arc::new(Mutex::new(retained)),
+            counts,
         })
     }
 }
@@ -258,6 +264,127 @@ mod tests {
             cell
         );
         assert!(source.stars_in_cell(original_cell).unwrap().is_empty());
+    }
+
+    #[test]
+    fn pathological_row_builds_and_persists_fallback_counts() {
+        use starfield::catalogs::gaia::{Dr3, common::traits::GaiaRelease as _};
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("input");
+        std::fs::create_dir(&input).unwrap();
+        let schema = Dr3::arrow_schema();
+        let mut csv = schema
+            .fields()
+            .iter()
+            .map(|f| f.name().as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+            + "\n";
+        for i in 0..8 {
+            let values = schema
+                .fields()
+                .iter()
+                .map(|f| match f.name().as_str() {
+                    "source_id" => (i + 1).to_string(),
+                    "solution_id" => "1".into(),
+                    "ref_epoch" => "2016.0".into(),
+                    "ra" => format!("{}", 44.0 + 0.01 * i as f64),
+                    "dec" => format!("{}", 4.0 + 0.007 * ((i * i + 3) % 9) as f64),
+                    "pmra" => "10".into(),
+                    "pmdec" => "0".into(),
+                    "parallax" => if i == 0 { "0.0002" } else { "5.0" }.into(),
+                    "phot_g_mean_mag" => "10".into(),
+                    _ if !f.is_nullable() => "0".into(),
+                    _ => String::new(),
+                })
+                .collect::<Vec<String>>()
+                .join(",");
+            csv.push_str(&values);
+            csv.push('\n');
+        }
+        let csv_path = input.join("stars.csv");
+        std::fs::write(&csv_path, &csv).unwrap();
+        let settings = gaia_release::BuildAstrometry {
+            epoch: Some(zodiacal::epoch::EpochOptions::new(2030.0, 100.0).unwrap()),
+            ..Default::default()
+        };
+        run(&BuildFromExcerptSeriesConfig {
+            astrometry: settings.clone(),
+            native_partitions: true,
+            source_depth: None,
+            release: GaiaRelease::Dr3,
+            nss_dir: None,
+            excerpt_dir: Some(input.clone()),
+            work_dir: tmp.path().join("work"),
+            output_prefix: tmp.path().join("bundle"),
+            output_format: OutputFormat::Dir,
+            mag_limit: 16.0,
+            max_stars_per_cell: 100,
+            cell_depth: 0,
+            bands: 1,
+            scale_lower_arcsec: 1.0,
+            scale_upper_arcsec: 100000.0,
+            quads_per_cell: 1000,
+            max_reuse: 100,
+            experiment: "pathological row".into(),
+            threads: None,
+            prune_work_dir: false,
+            manifest_save_interval_secs: 0,
+        })
+        .unwrap();
+        let bundle = ZdclBundle::open(tmp.path().join("bundle.zdcl.bundle")).unwrap();
+        let counts = bundle
+            .manifest()
+            .build_metadata
+            .source
+            .astrometry
+            .as_ref()
+            .unwrap()
+            .propagation
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (
+                counts.sources,
+                counts.space_motion_fallback,
+                counts.angular_only
+            ),
+            (8, 1, 1)
+        );
+        assert_ne!(
+            bundle.gaia_get(1, None).unwrap().unwrap().flags
+                & zodiacal::epoch::FLAG_SPACE_MOTION_FALLBACK,
+            0
+        );
+        crate::build_from_shards::run(&crate::build_from_shards::BuildFromShardsConfig {
+            astrometry: settings,
+            release: GaiaRelease::Dr3,
+            nss_dir: None,
+            shards_dir: Some(input.clone()),
+            output_prefix: tmp.path().join("resident"),
+            mag_limit: 16.0,
+            scale_lower_arcsec: 1.0,
+            scale_upper_arcsec: 100000.0,
+            max_quads: 1000,
+            cell_depth: 0,
+            threads: None,
+        })
+        .unwrap();
+        let file =
+            zodiacal::index::source::ZdclFile::open(&tmp.path().join("resident.zdcl")).unwrap();
+        let metadata = zodiacal::index::source::IndexSource::metadata(&file).unwrap();
+        assert_eq!(
+            metadata
+                .astrometry
+                .as_ref()
+                .unwrap()
+                .propagation
+                .as_ref()
+                .unwrap(),
+            counts
+        );
+        std::fs::write(&csv_path, csv.replace("2016.0", "2015.5")).unwrap();
+        assert!(gaia_release::read(&csv_path, GaiaRelease::Dr3, 16.0, &Models::new()).is_err());
     }
 
     #[test]

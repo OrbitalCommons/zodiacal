@@ -169,7 +169,11 @@ fn gaia_weight(astro: &super::types::GaiaAstrometry, obs: &ObservationContext) -
     let sigma_dec_sq =
         astro.sigma_dec_mas.powi(2) + (dt_years * astro.sigma_pmdec_mas_per_year).powi(2);
     let sigma_pos_sq = (sigma_ra_sq + sigma_dec_sq) / 2.0;
-    if sigma_pos_sq > 0.0 {
+    if !sigma_pos_sq.is_finite() {
+        // Missing uncertainty is not an exact position. Report no statistical
+        // weight; the current TAN refit itself is deliberately unweighted.
+        0.0
+    } else if sigma_pos_sq > 0.0 {
         1.0 / sigma_pos_sq
     } else {
         1.0
@@ -230,4 +234,40 @@ fn wcs_changed_less_than(
     let cd_delta = cd_delta_sq.sqrt() / scale_rad_per_pix.max(f64::EPSILON);
 
     crval_shift_pix < threshold_pix && cd_delta < threshold_pix
+}
+
+#[cfg(test)]
+mod uncertainty_tests {
+    use super::*;
+    use crate::refinement::{GaiaAstrometry, ObserverState};
+    #[test]
+    fn unknown_sigmas_do_not_receive_unit_weight() {
+        let mut astro = GaiaAstrometry {
+            ra_deg: 45.0,
+            dec_deg: 20.0,
+            pmra_mas_per_year: 0.0,
+            pmdec_mas_per_year: 0.0,
+            parallax_mas: 10.0,
+            radial_km_per_s: 0.0,
+            ref_epoch_jyear: 2030.0,
+            sigma_ra_mas: f64::NAN,
+            sigma_dec_mas: f64::NAN,
+            sigma_pmra_mas_per_year: f64::NAN,
+            sigma_pmdec_mas_per_year: f64::NAN,
+            sigma_parallax_mas: 1.0,
+        };
+        let obs = ObservationContext {
+            time: starfield::time::Timescale::default().tt_jd(jyear_to_tt_jd(2030.0), None),
+            observer: ObserverState::Barycentric {
+                position_au: [0.0; 3],
+                velocity_au_per_day: [0.0; 3],
+            },
+        };
+        assert_eq!(gaia_weight(&astro, &obs), 0.0);
+        astro.sigma_ra_mas = 2.0;
+        astro.sigma_dec_mas = 2.0;
+        astro.sigma_pmra_mas_per_year = 0.0;
+        astro.sigma_pmdec_mas_per_year = 0.0;
+        assert_eq!(gaia_weight(&astro, &obs), 0.25);
+    }
 }

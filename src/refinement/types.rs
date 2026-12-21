@@ -153,6 +153,8 @@ pub struct RefinedMatch {
     pub apparent_ra_deg: f64,
     pub apparent_dec_deg: f64,
     pub residual_mas: f64,
+    /// Inverse positional variance (mas^-2); zero means unknown uncertainty.
+    /// Diagnostic only: the current TAN refit is unweighted.
     pub weight: f64,
 }
 

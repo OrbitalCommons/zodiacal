@@ -145,10 +145,13 @@ fn high_motion_2030_index_removes_2016_pointing_bias() {
                 },
             );
             index.metadata = Some(IndexMetadata {
-                astrometry: Some(zodiacal::epoch::IndexAstrometry::gaia(
-                    "Dr3",
-                    (arm == 1).then_some(EpochOptions::new(2030.0, 100.0).unwrap()),
-                )),
+                astrometry: Some(
+                    zodiacal::epoch::IndexAstrometry::gaia(
+                        "Dr3",
+                        (arm == 1).then_some(EpochOptions::new(2030.0, 100.0).unwrap()),
+                    )
+                    .unwrap(),
+                ),
                 ..Default::default()
             });
             // Frozen .zdcl star records contain positions, not PM. Requesting
@@ -226,10 +229,13 @@ fn epoch_metadata_survives_both_index_layouts_and_legacy_still_loads() {
             .all(|s| s.ref_epoch == 2016.0)
     );
     index.metadata = Some(IndexMetadata {
-        astrometry: Some(zodiacal::epoch::IndexAstrometry::gaia(
-            "Dr4",
-            Some(EpochOptions::new(2030.0, 100.0).unwrap()),
-        )),
+        astrometry: Some(
+            zodiacal::epoch::IndexAstrometry::gaia(
+                "Dr4",
+                Some(EpochOptions::new(2030.0, 100.0).unwrap()),
+            )
+            .unwrap(),
+        ),
         ..Default::default()
     });
     for version in [2, 3] {
@@ -304,10 +310,13 @@ fn real_gaia_motions_compare_barnard_and_ordinary_fields() {
                 },
             );
             index.metadata = Some(IndexMetadata {
-                astrometry: Some(zodiacal::epoch::IndexAstrometry::gaia(
-                    "Dr3",
-                    (arm == 1).then_some(EpochOptions::new(2030.0, 100.0).unwrap()),
-                )),
+                astrometry: Some(
+                    zodiacal::epoch::IndexAstrometry::gaia(
+                        "Dr3",
+                        (arm == 1).then_some(EpochOptions::new(2030.0, 100.0).unwrap()),
+                    )
+                    .unwrap(),
+                ),
                 ..Default::default()
             });
             let mut config = SolverConfig {
@@ -359,4 +368,19 @@ fn real_gaia_motions_compare_barnard_and_ordinary_fields() {
     eprintln!("real catalog reported solves {solved:?}/2; <=1 arcsec {accurate:?}/2");
     assert_eq!(solved, [2, 2]);
     assert_eq!(accurate, [2, 2]);
+}
+
+#[test]
+fn pathological_distances_fall_back_without_losing_angular_motion() {
+    use zodiacal::epoch::{FLAG_ANGULAR_ONLY, FLAG_SPACE_MOTION_FALLBACK, IndexAstrometry};
+    for parallax in [0.0002, -1.0, f64::NAN, f64::INFINITY] {
+        let input = record(&[45.0, 20.0, 10.0, 0.0, parallax, 0.0], 2016.0);
+        let out = propagate_record(&input, EpochOptions::new(2030.0, 100.0).unwrap()).unwrap();
+        assert_ne!(out.flags & FLAG_ANGULAR_ONLY, 0);
+        assert!(out.ra > input.ra && out.ra.is_finite() && out.dec.is_finite());
+        if parallax == 0.0002 {
+            assert_ne!(out.flags & FLAG_SPACE_MOTION_FALLBACK, 0);
+        }
+    }
+    assert!(IndexAstrometry::gaia("Dr2", None).is_err());
 }

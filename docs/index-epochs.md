@@ -31,8 +31,10 @@ calculation and remains missing in the output. Parallax below 0.0001 mas
 (SOFA's floor), absent/negative parallax, or an exact pole use angular-only
 rectilinear tangent motion with a unit-vector normalization. Those records
 retain their original distance information and set `FLAG_ANGULAR_ONLY`.
-SOFA warnings about substituted/unphysical states are errors, not accepted
-silently. This is barycentric catalog propagation, not observer parallax,
+SOFA warnings/errors about substituted or unphysical states fall back to
+angular-only transport, marked with `FLAG_SPACE_MOTION_FALLBACK` as well as
+`FLAG_ANGULAR_ONLY`. One unreliable distance does not abort a catalog build.
+Non-finite positions or reference epochs remain hard input errors. This is barycentric catalog propagation, not observer parallax,
 aberration, or a full apparent-place calculation.
 
 A missing component of proper motion means the position stays fixed. The
@@ -48,9 +50,15 @@ verification tolerances automatically.
 
 Selected DR4 NSS models are evaluated with `NonlinearAstrometry` instead of
 linear state transport. VIM needs `--flux-ratios` with calibrated G-band
-ratios. Retain the original model companion for other epochs. Stored NSS
+ratios for a nonlinear prediction. An individual model-evaluation failure
+(including missing VIM calibration) keeps a linear catalog prediction, sets
+`FLAG_NSS_FALLBACK`, and omits that unusable model from the output companion.
+Retain successfully evaluated original models for other epochs. Stored NSS
 snapshots have zero PM and `FLAG_NONLINEAR_POSITION`; their propagated errors
-are NaN because full model covariance is unavailable. Use the model-aware
+are NaN because full model covariance is unavailable. Verification uses a
+configured pixel radius rather than catalog sigmas; TAN refitting is unweighted.
+Refinement preserves unknown sigmas and reports zero **statistical weight**,
+not zero error or unit weight, for them; a regression covers this distinction. Use the model-aware
 solve API at a different epoch; do not linearly extrapolate the snapshot.
 
 Starfield currently lacks a pure checked catalog-state transport primitive
@@ -61,10 +69,16 @@ uses the maintained SOFA port rather than duplicating those equations.
 ## Metadata and compatibility
 
 `IndexMetadata.astrometry` and `BuildSource.astrometry` record catalog, release,
-catalog epoch, stored-position epoch, and the missing-PM assumption. The JSON
+catalog epoch, stored-position epoch, and the missing-PM assumption.
+Incoming per-source epochs are checked against the selected release; unknown
+release labels are rejected instead of defaulting silently to J2016.0. The JSON
 metadata stays inside existing v2/v3 `.zdcl` headers and bundle manifests;
 the 104-byte Gaia and 88-byte refinement records retain their layout. Flags
-8–11 describe propagated, missing-motion, nonlinear and angular-only states.
+8–13 describe propagated, missing-motion, nonlinear, angular-only, space-motion
+fallback and NSS fallback states. Target-epoch builds print and persist
+`astrometry.propagation` counts for magnitude-selected input rows before
+per-cell brightness caps (sources, missing_motion, angular_only,
+space_motion_fallback, nonlinear, nonlinear_fallback).
 Readers preserve the stored epoch in `IndexStar.ref_epoch`. Old `.zdcl` files
 without epoch metadata retain the historical J2016.0 interpretation; old
 bundles retain their per-source catalog epochs. Unknown external catalogs
