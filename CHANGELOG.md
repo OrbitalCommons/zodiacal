@@ -17,12 +17,12 @@
 ### Changed
 - Public `IndexMetadata`, `BuildSource` and `SolveStats` gain epoch fields;
   downstream struct literals need migration.
-- Upgrade Starfield from 0.18 to 0.20 and fitsio-pure from 0.29 to 0.31.2.
+- Upgrade Starfield from 0.18 to 0.20 and fitsio-pure from 0.29 to 0.31.3.
   These dependencies expose types in Zodiacal's public API.
 
 ### Upgrading from 1.2
 - Align direct dependencies to `starfield = "0.20"` when passing coordinates
-  (for example `Equatorial` into `SkyRegion`) and `fitsio-pure = "0.31.2"`
+  (for example `Equatorial` into `SkyRegion`) and `fitsio-pure = "0.31.3"`
   when exchanging FITS cards. Types from the older pre-1.0 releases are distinct.
 - Exhaustive `IndexMetadata` and `BuildSource` literals need `astrometry: None`
   for existing catalog-epoch inputs. Exhaustive `SolveStats` literals need
