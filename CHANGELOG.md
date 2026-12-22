@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.0
 
 ### Added
 - Motion-padded regional DR4 index builds with configurable PM bounds, selective
@@ -16,11 +16,38 @@
 
 ### Changed
 - Public `IndexMetadata`, `BuildSource` and `SolveStats` gain epoch fields;
-  downstream struct literals need migration. Intended for Zodiacal 2.0.0.
-- Use published Starfield 0.20 as the foundation for Gaia DR4 ingestion.
-  Callers passing Starfield coordinate types (for example into `SkyRegion`)
-  must align their Starfield dependency to 0.20; this crosses a public
-  dependency type boundary and is intended for the next major Zodiacal release.
+  downstream struct literals need migration.
+- Upgrade Starfield from 0.18 to 0.20 and fitsio-pure from 0.29 to 0.31.3.
+  These dependencies expose types in Zodiacal's public API.
+
+### Upgrading from 1.2
+- Align direct dependencies to `starfield = "0.20"` when passing coordinates
+  (for example `Equatorial` into `SkyRegion`) and `fitsio-pure = "0.31.3"`
+  when exchanging FITS cards. Types from the older pre-1.0 releases are distinct.
+- Exhaustive `IndexMetadata` and `BuildSource` literals need `astrometry: None`
+  for existing catalog-epoch inputs. Exhaustive `SolveStats` literals need
+  `index_epochs: Vec::new()`; prefer `Default` where supported. New provenance
+  uses `IndexAstrometry::gaia`; its optional `region` records regional selection.
+- Existing DR3 commands and binary record layouts remain supported. Old resident
+  indexes without epoch metadata retain the historical J2016.0 interpretation;
+  old bundles preserve per-source catalog epochs. New headers/manifests carry
+  provenance without changing the 104-byte Gaia or 88-byte refinement records.
+- DR4 is opt-in (`--release dr4`). Preserve `.nss.json` companions with their
+  indexes and use model-aware APIs for nonlinear sources. Bare `Index::load`
+  does not load those companions. Missing/unsupported model rows are errors;
+  individual target-epoch prediction failures use a flagged, counted linear
+  fallback. Runtime VIM prediction requires calibrated G-band flux ratios.
+- `--epoch` accepts a Julian TCB year or a date at 00:00 TCB, **not UTC**.
+  It moves stars before cell assignment and quads; native staging requires an
+  empty work directory. Observation-epoch diagnostics report indexes older than
+  five years without rejecting them or promising a particular accuracy.
+- Regional DR4 selection assumes a configurable angular-motion bound (default
+  10.4 arcsec/year), pads catalog acquisition, then clips at the requested epoch.
+  Increase the bound when necessary; missing catalog partitions cannot be
+  recovered by propagation. See [DR4 inputs](docs/gaia-dr4.md) and
+  [epoch conventions, uncertainty and measured results](docs/index-epochs.md).
+- `default-features = false` remains available for applications that do not need
+  FITS/Datastore and for WebAssembly. Enabling `fits` uses fitsio-pure 0.31 types.
 
 ## 1.2.0
 

@@ -89,8 +89,8 @@ from each index's stored epoch. More than five Julian years is marked `stale`,
 and the CLI prints a warning. This is a diagnostic, not a rejection or an
 astrophysical accuracy guarantee. Metadata and statistics fields are additions
 to public structs: downstream struct literals need migration. Together with
-Starfield 0.19's public coordinate types, this requires a **major release**
-(proposed Zodiacal 2.0.0), not a 1.x minor update. No release is made by this PR.
+Starfield 0.20's public coordinate types, these changes ship in **Zodiacal 2.0.0**.
+See the changelog for dependency alignment and struct-literal migration.
 
 ## Independent validation and measured solve comparison
 
