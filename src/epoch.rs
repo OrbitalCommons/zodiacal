@@ -45,6 +45,17 @@ impl PropagationCounts {
     }
 }
 
+/// Requested target-epoch cone and conservative catalog-selection budget.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IndexRegion {
+    pub ra_deg: f64,
+    pub dec_deg: f64,
+    pub radius_deg: f64,
+    pub catalog_radius_deg: f64,
+    pub max_expected_pm_arcsec_per_year: f64,
+    pub catalog_margin_arcsec: f64,
+}
+
 /// Provenance stored in index JSON headers and bundle manifests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IndexAstrometry {
@@ -58,6 +69,8 @@ pub struct IndexAstrometry {
     pub missing_pm_sigma: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub propagation: Option<PropagationCounts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<IndexRegion>,
 }
 impl IndexAstrometry {
     pub fn gaia(release: &str, options: Option<EpochOptions>) -> io::Result<Self> {
@@ -81,6 +94,7 @@ impl IndexAstrometry {
             position_epoch: options.map_or(catalog_epoch, |o| o.epoch),
             missing_pm_sigma: options.map(|o| o.missing_pm_sigma),
             propagation: None,
+            region: None,
         })
     }
     pub fn validate(&self) -> io::Result<()> {
@@ -94,6 +108,30 @@ impl IndexAstrometry {
                 io::ErrorKind::InvalidData,
                 "invalid index astrometry metadata",
             ));
+        }
+        if let Some(region) = &self.region {
+            let values = [
+                region.ra_deg,
+                region.dec_deg,
+                region.radius_deg,
+                region.catalog_radius_deg,
+                region.max_expected_pm_arcsec_per_year,
+                region.catalog_margin_arcsec,
+            ];
+            if values.iter().any(|v| !v.is_finite())
+                || !(0.0..360.0).contains(&region.ra_deg)
+                || region.dec_deg.abs() > 90.0
+                || region.radius_deg <= 0.0
+                || region.catalog_radius_deg < region.radius_deg
+                || region.catalog_radius_deg > 180.0
+                || region.max_expected_pm_arcsec_per_year < 0.0
+                || region.catalog_margin_arcsec < 0.0
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid index region metadata",
+                ));
+            }
         }
         Ok(())
     }

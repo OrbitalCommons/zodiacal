@@ -82,6 +82,18 @@ pub fn read(
     mag_limit: f64,
     models: &Models,
 ) -> Result<Vec<GaiaRow>, String> {
+    read_selection(path, release, mag_limit, models, None)
+}
+pub fn read_selection(
+    path: &Path,
+    release: GaiaRelease,
+    mag_limit: f64,
+    models: &Models,
+    selection: Option<&starfield::catalogs::gaia::dr4::SkySelection>,
+) -> Result<Vec<GaiaRow>, String> {
+    if selection.is_some() && release != GaiaRelease::Dr4 {
+        return Err("regional selection requires DR4".into());
+    }
     let rows: Result<Vec<GaiaRow>, String> = match release {
         GaiaRelease::Dr3 => {
             let catalog = Dr3Catalog::from_csv_file(path, mag_limit).map_err(|e| e.to_string())?;
@@ -100,7 +112,12 @@ pub fn read(
         }
         GaiaRelease::Dr4 => {
             let mut out = Vec::new();
-            for row in Dr4Reader::open(path, mag_limit).map_err(|e| e.to_string())? {
+            let reader = match selection {
+                Some(selection) => Dr4Reader::open_selection(path, mag_limit, selection),
+                None => Dr4Reader::open(path, mag_limit),
+            }
+            .map_err(|e| e.to_string())?;
+            for row in reader {
                 let row = row.map_err(|e| e.to_string())?;
                 let model = if row.has_linear_astrometry() {
                     None
@@ -341,10 +358,32 @@ mod tests {
 #[derive(Debug, Clone, Default)]
 pub struct BuildAstrometry {
     pub epoch: Option<zodiacal::epoch::EpochOptions>,
+    pub region: Option<crate::regional_dr4::RegionalBuild>,
     pub flux_ratios: BTreeMap<u64, f64>,
+}
+impl BuildAstrometry {
+    pub fn metadata(
+        &self,
+        release: GaiaRelease,
+    ) -> Result<zodiacal::epoch::IndexAstrometry, String> {
+        if self.region.is_some() && release != GaiaRelease::Dr4 {
+            return Err("--region-cone is supported only with --release dr4".into());
+        }
+        let mut metadata = zodiacal::epoch::IndexAstrometry::gaia(release.label(), self.epoch)
+            .map_err(|e| e.to_string())?;
+        metadata.region = self.region.as_ref().map(|r| r.provenance.clone());
+        Ok(metadata)
+    }
+    pub fn contains(&self, star: &zodiacal::index::cell_builder::CellStar) -> bool {
+        self.region
+            .as_ref()
+            .is_none_or(|region| region.contains(star.gaia.ra, star.gaia.dec))
+    }
 }
 #[derive(Debug, Clone, clap::Args)]
 pub struct EpochArgs {
+    #[command(flatten)]
+    region: crate::regional_dr4::RegionArgs,
     /// Julian TCB year or YYYY-MM-DD at 00:00 TCB (not UTC).
     #[arg(long, value_parser = zodiacal::epoch::parse_epoch)]
     epoch: Option<f64>,
@@ -371,7 +410,12 @@ impl EpochArgs {
             })
             .transpose()?
             .unwrap_or_default();
-        Ok(BuildAstrometry { epoch, flux_ratios })
+        let region = self.region.settings(epoch)?;
+        Ok(BuildAstrometry {
+            epoch,
+            flux_ratios,
+            region,
+        })
     }
 }
 pub fn prepare_row(

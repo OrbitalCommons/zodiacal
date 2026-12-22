@@ -1,0 +1,37 @@
+[
+  {
+    "label": "incoming",
+    "source_id": 21101380483678209,
+    "retained_2030": true
+  },
+  {
+    "label": "stationary-1",
+    "source_id": 21287575905894402,
+    "retained_2030": true
+  },
+  {
+    "label": "stationary-2",
+    "source_id": 21289053374644227,
+    "retained_2030": true
+  },
+  {
+    "label": "stationary-3",
+    "source_id": 21289878008365060,
+    "retained_2030": true
+  },
+  {
+    "label": "stationary-4",
+    "source_id": 21288434899353605,
+    "retained_2030": true
+  },
+  {
+    "label": "outgoing",
+    "source_id": 21101243044724742,
+    "retained_2030": false
+  },
+  {
+    "label": "padding-only",
+    "source_id": 21101414843416583,
+    "retained_2030": false
+  }
+]

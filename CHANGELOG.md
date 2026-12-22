@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Added
+- Motion-padded regional DR4 index builds with configurable PM bounds, selective
+  partition acquisition, post-propagation clipping and region provenance.
 - Target-epoch Gaia index construction (`--epoch`), including full linear
   catalog-state transport, retained NSS predictions, explicit missing-motion
   uncertainty, epoch provenance and stale-index solve diagnostics. See
@@ -15,9 +17,9 @@
 ### Changed
 - Public `IndexMetadata`, `BuildSource` and `SolveStats` gain epoch fields;
   downstream struct literals need migration. Intended for Zodiacal 2.0.0.
-- Use published Starfield 0.19 as the foundation for Gaia DR4 ingestion.
+- Use published Starfield 0.20 as the foundation for Gaia DR4 ingestion.
   Callers passing Starfield coordinate types (for example into `SkyRegion`)
-  must align their Starfield dependency to 0.19; this crosses a public
+  must align their Starfield dependency to 0.20; this crosses a public
   dependency type boundary and is intended for the next major Zodiacal release.
 
 ## 1.2.0
