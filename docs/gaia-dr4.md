@@ -167,5 +167,4 @@ require an empty work directory. The synthetic ingress regression verifies both
 builders retain a star moving into the cone by 2030, remove outgoing stars, and
 apply the cap only afterward; an offline test checks selective acquisition.
 
-This draft currently pins Starfield main for its partition API. It must switch
-to published Starfield 0.20 before merging or releasing.
+Regional selection uses the partition API in published Starfield 0.20.
