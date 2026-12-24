@@ -210,6 +210,113 @@ fn fetch_with_store(
     Ok(destination)
 }
 
+/// Target-epoch construction settings shared by resident and bundle builders.
+#[derive(Debug, Clone, Default)]
+pub struct BuildAstrometry {
+    pub epoch: Option<zodiacal::epoch::EpochOptions>,
+    pub region: Option<crate::regional_dr4::RegionalBuild>,
+    pub flux_ratios: BTreeMap<u64, f64>,
+}
+impl BuildAstrometry {
+    pub fn metadata(
+        &self,
+        release: GaiaRelease,
+    ) -> Result<zodiacal::epoch::IndexAstrometry, String> {
+        if self.region.is_some() && release != GaiaRelease::Dr4 {
+            return Err("--region-cone is supported only with --release dr4".into());
+        }
+        let mut metadata = zodiacal::epoch::IndexAstrometry::gaia(release.label(), self.epoch)
+            .map_err(|e| e.to_string())?;
+        metadata.region = self.region.as_ref().map(|r| r.provenance.clone());
+        Ok(metadata)
+    }
+    pub fn contains(&self, star: &zodiacal::index::cell_builder::CellStar) -> bool {
+        self.region
+            .as_ref()
+            .is_none_or(|region| region.contains(star.gaia.ra, star.gaia.dec))
+    }
+}
+#[derive(Debug, Clone, clap::Args)]
+pub struct EpochArgs {
+    #[command(flatten)]
+    region: crate::regional_dr4::RegionArgs,
+    /// Julian TCB year or YYYY-MM-DD at 00:00 TCB (not UTC).
+    #[arg(long, value_parser = zodiacal::epoch::parse_epoch)]
+    epoch: Option<f64>,
+    /// Assumed PM dispersion for missing-motion stars, mas/year.
+    #[arg(long, default_value_t = 100.0)]
+    missing_pm_sigma: f64,
+    /// JSON source-id to calibrated G-band F(t)/reference-F ratios for VIM.
+    #[arg(long)]
+    flux_ratios: Option<PathBuf>,
+}
+impl EpochArgs {
+    pub fn settings(&self) -> Result<BuildAstrometry, String> {
+        let epoch = self
+            .epoch
+            .map(|epoch| zodiacal::epoch::EpochOptions::new(epoch, self.missing_pm_sigma))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let flux_ratios = self
+            .flux_ratios
+            .as_ref()
+            .map(|path| {
+                let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+                serde_json::from_reader(file).map_err(|e| e.to_string())
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let region = self.region.settings(epoch)?;
+        Ok(BuildAstrometry {
+            epoch,
+            flux_ratios,
+            region,
+        })
+    }
+}
+pub fn prepare_row(
+    row: &GaiaRow,
+    settings: &BuildAstrometry,
+) -> Result<zodiacal::index::cell_builder::CellStar, String> {
+    let mut star = crate::build_from_excerpt_series::core_to_cell_star(
+        &row.core,
+        row.radial_velocity,
+        row.ruwe,
+    );
+    if let Some(options) = settings.epoch {
+        // Validate the catalog row and prepare a usable fallback first.
+        star.gaia = zodiacal::epoch::propagate_record(&star.gaia, options)
+            .map_err(|e| format!("source {}: {e}", star.catalog_id))?;
+        if let Some((_, model)) = &row.model {
+            match model.astrometry.position_at(
+                options.epoch,
+                settings.flux_ratios.get(&star.catalog_id).copied(),
+            ) {
+                Ok(position) => {
+                    star.gaia.ra = position.ra.to_degrees();
+                    star.gaia.dec = position.dec.to_degrees();
+                    star.gaia.pmra = 0.0;
+                    star.gaia.pmdec = 0.0;
+                    star.gaia.sigma_ra = f32::NAN;
+                    star.gaia.sigma_dec = f32::NAN;
+                    star.gaia.sigma_pmra = f32::NAN;
+                    star.gaia.sigma_pmdec = f32::NAN;
+                    star.gaia.flags &= !(zodiacal::epoch::FLAG_ANGULAR_ONLY
+                        | zodiacal::epoch::FLAG_SPACE_MOTION_FALLBACK
+                        | zodiacal::epoch::FLAG_MISSING_MOTION);
+                    star.gaia.flags |= zodiacal::epoch::FLAG_NONLINEAR_POSITION;
+                }
+                Err(_) => {
+                    star.gaia.flags |= zodiacal::epoch::FLAG_NSS_FALLBACK;
+                }
+            }
+        }
+        star.ra_rad = star.gaia.ra.to_radians();
+        star.dec_rad = star.gaia.dec.to_radians();
+    }
+    Ok(star)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,111 +459,4 @@ mod tests {
         assert_eq!(files(tmp.path(), GaiaRelease::Dr4).unwrap().len(), 1);
         assert_eq!(files(tmp.path(), GaiaRelease::Dr3).unwrap().len(), 1);
     }
-}
-
-/// Target-epoch construction settings shared by resident and bundle builders.
-#[derive(Debug, Clone, Default)]
-pub struct BuildAstrometry {
-    pub epoch: Option<zodiacal::epoch::EpochOptions>,
-    pub region: Option<crate::regional_dr4::RegionalBuild>,
-    pub flux_ratios: BTreeMap<u64, f64>,
-}
-impl BuildAstrometry {
-    pub fn metadata(
-        &self,
-        release: GaiaRelease,
-    ) -> Result<zodiacal::epoch::IndexAstrometry, String> {
-        if self.region.is_some() && release != GaiaRelease::Dr4 {
-            return Err("--region-cone is supported only with --release dr4".into());
-        }
-        let mut metadata = zodiacal::epoch::IndexAstrometry::gaia(release.label(), self.epoch)
-            .map_err(|e| e.to_string())?;
-        metadata.region = self.region.as_ref().map(|r| r.provenance.clone());
-        Ok(metadata)
-    }
-    pub fn contains(&self, star: &zodiacal::index::cell_builder::CellStar) -> bool {
-        self.region
-            .as_ref()
-            .is_none_or(|region| region.contains(star.gaia.ra, star.gaia.dec))
-    }
-}
-#[derive(Debug, Clone, clap::Args)]
-pub struct EpochArgs {
-    #[command(flatten)]
-    region: crate::regional_dr4::RegionArgs,
-    /// Julian TCB year or YYYY-MM-DD at 00:00 TCB (not UTC).
-    #[arg(long, value_parser = zodiacal::epoch::parse_epoch)]
-    epoch: Option<f64>,
-    /// Assumed PM dispersion for missing-motion stars, mas/year.
-    #[arg(long, default_value_t = 100.0)]
-    missing_pm_sigma: f64,
-    /// JSON source-id to calibrated G-band F(t)/reference-F ratios for VIM.
-    #[arg(long)]
-    flux_ratios: Option<PathBuf>,
-}
-impl EpochArgs {
-    pub fn settings(&self) -> Result<BuildAstrometry, String> {
-        let epoch = self
-            .epoch
-            .map(|epoch| zodiacal::epoch::EpochOptions::new(epoch, self.missing_pm_sigma))
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        let flux_ratios = self
-            .flux_ratios
-            .as_ref()
-            .map(|path| {
-                let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-                serde_json::from_reader(file).map_err(|e| e.to_string())
-            })
-            .transpose()?
-            .unwrap_or_default();
-        let region = self.region.settings(epoch)?;
-        Ok(BuildAstrometry {
-            epoch,
-            flux_ratios,
-            region,
-        })
-    }
-}
-pub fn prepare_row(
-    row: &GaiaRow,
-    settings: &BuildAstrometry,
-) -> Result<zodiacal::index::cell_builder::CellStar, String> {
-    let mut star = crate::build_from_excerpt_series::core_to_cell_star(
-        &row.core,
-        row.radial_velocity,
-        row.ruwe,
-    );
-    if let Some(options) = settings.epoch {
-        // Validate the catalog row and prepare a usable fallback first.
-        star.gaia = zodiacal::epoch::propagate_record(&star.gaia, options)
-            .map_err(|e| format!("source {}: {e}", star.catalog_id))?;
-        if let Some((_, model)) = &row.model {
-            match model.astrometry.position_at(
-                options.epoch,
-                settings.flux_ratios.get(&star.catalog_id).copied(),
-            ) {
-                Ok(position) => {
-                    star.gaia.ra = position.ra.to_degrees();
-                    star.gaia.dec = position.dec.to_degrees();
-                    star.gaia.pmra = 0.0;
-                    star.gaia.pmdec = 0.0;
-                    star.gaia.sigma_ra = f32::NAN;
-                    star.gaia.sigma_dec = f32::NAN;
-                    star.gaia.sigma_pmra = f32::NAN;
-                    star.gaia.sigma_pmdec = f32::NAN;
-                    star.gaia.flags &= !(zodiacal::epoch::FLAG_ANGULAR_ONLY
-                        | zodiacal::epoch::FLAG_SPACE_MOTION_FALLBACK
-                        | zodiacal::epoch::FLAG_MISSING_MOTION);
-                    star.gaia.flags |= zodiacal::epoch::FLAG_NONLINEAR_POSITION;
-                }
-                Err(_) => {
-                    star.gaia.flags |= zodiacal::epoch::FLAG_NSS_FALLBACK;
-                }
-            }
-        }
-        star.ra_rad = star.gaia.ra.to_radians();
-        star.dec_rad = star.gaia.dec.to_radians();
-    }
-    Ok(star)
 }

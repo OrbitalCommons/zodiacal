@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Upgrade Starfield from 0.20 to 0.21 in the library and index-building tools.
+  Starfield types cross Zodiacal's public API (`Equatorial`, `Time`, and nonlinear
+  astrometry types), so this requires **Zodiacal 3.0.0**, not a 2.x release.
+  Downstream code exchanging those types must align its Starfield dependency to
+  0.21. The package version remains unchanged pending release approval.
+- Native HTTP dependencies now use rustls: the resolved workspace tree contains
+  neither `openssl-sys` nor `native-tls`. The existing `datastore` feature enables
+  Starfield's new `download` feature transitively, preserving CLI/acquisition
+  behavior. Library builds with default features disabled remain download-free.
+  Direct Starfield users needing native downloads without its defaults must
+  explicitly enable `download`.
+
 ## 2.0.0
 
 ### Added
