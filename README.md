@@ -272,7 +272,7 @@ approximations, SIP inversion, and header editing details.
 zodiacal builds for `wasm32-unknown-unknown` with default features off:
 
 ```toml
-zodiacal = { version = "1.0", default-features = false }
+zodiacal = { version = "3.0", default-features = false }
 ```
 
 Solving, verification, fitting and in-memory index building work in the browser, and solver
